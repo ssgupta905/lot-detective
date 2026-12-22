@@ -8,6 +8,7 @@
  * the app holds no patient data.
  */
 import { ODDS_CAVEAT, factorName } from '../core/explain';
+import { readableDate } from '../core/dates';
 import { methodsParagraph, supplierReportFacts } from '../core/facts';
 import { ANALYSIS_DEFAULTS } from '../core/analyze';
 import { suspectView } from '../service/present';
@@ -86,6 +87,7 @@ export const listSuspects = async (payload: unknown) => {
     oddsCaveat: ODDS_CAVEAT,
     test: assay ?? null,
     windowDays: ANALYSIS_DEFAULTS.windowDays,
+    asOfReadable: readableDate(state.asOf),
     qcRunsExamined: state.runs.length,
     testsExamined: state.analyses.map((analysis) => ({
       test: analysis.assay,
@@ -167,6 +169,9 @@ export const explainSuspect = async (payload: unknown) => {
       comparisonOutcome: control.comparisonOutcome,
       verdict: control.verdict,
       decidedOn: control.decidedOn,
+      // The agent repeats whatever date it is given, so it is given the readable one
+      // as well, and the prompt tells it which to use.
+      decidedOnReadable: readableDate(control.decidedOn),
     })),
     lotsWithNothingAgainstThem: view.alternatives,
     failedQcRunsNeededToBecomeSuspect: view.failuresToSuspect ?? null,
@@ -266,6 +271,15 @@ export const supplierReport = async (payload: unknown) => {
     found: facts !== null,
     note: NOTE,
     facts,
+    datesReadable:
+      facts === null
+        ? null
+        : {
+            received: readableDate(facts.received),
+            expiry: readableDate(facts.expiry),
+            firstUsed: readableDate(facts.firstUsed),
+            lastUsed: readableDate(facts.lastUsed),
+          },
     plainEvidence: view?.lines ?? [],
     workItems: view?.runKeys ?? [],
     simulatedRunsExcluded: state.runs.filter(

@@ -232,6 +232,15 @@ export const loadLotReasons = async (): Promise<Map<string, string>> => {
   );
 };
 
+/** The lots Load demo lab wrote, so the register can label them without guessing. */
+export const loadDemoLotIds = async (): Promise<Set<string>> => {
+  await ensureSchema();
+  const result = await sql.executeRaw<{ id: string }>(
+    'SELECT id FROM lots WHERE demo = 1',
+  );
+  return new Set(result.rows.map((row) => row.id));
+};
+
 export const saveReagents = async (reagents: readonly Reagent[], demo: boolean) => {
   const stamp = nowStamp();
   await upsertRows(

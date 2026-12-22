@@ -23,11 +23,15 @@ import { methodsParagraph, supplierReportFacts } from '../src/core/facts';
 import { applyControl, applySplitControl, deriveLotStatus } from '../src/core/lifecycle';
 import { suggestAlternatives, warningsForLots, warningsForRun } from '../src/core/warnings';
 import { analyzeAll } from '../src/core/analyze';
+import { decidedSentence } from '../src/service/present';
 import { buildDemoLab } from '../src/core/demo/demoLab';
 
 const AS_OF = '2026-12-21';
 const lab = buildDemoLab(AS_OF);
 const analyses = analyzeAll(lab.runs, { asOf: AS_OF });
+
+/** An ISO date in a sentence a person reads. "21 Dec 2026", not "2026-12-21". */
+const ISO_DATE_IN_PROSE = /\d{4}-\d{2}-\d{2}/;
 
 /** Words that must never reach a person. */
 const BANNED = [
@@ -42,9 +46,13 @@ const BANNED = [
   'control run',
   'methods paragraph',
   'supplier report',
-  // outcome words that belong to the enum, not to a reader
+  // outcome words that belong to the enum, not to a reader. A person sees
+  // Passed, Failed, Warning and Invalid.
   'partial',
   'inconclusive',
+  'worked',
+  'failed_',
+  'no_such',
   // clinical advice
   'safe to use',
   'release results',
@@ -167,6 +175,66 @@ describe('every sentence a person can read', () => {
     for (const sentence of everySentence()) {
       expect(sentence.toLowerCase()).not.toMatch(/\bis safe\b|\bsafe lot\b/);
     }
+  });
+});
+
+/**
+ * The layers outside core/ that also produce sentences: the presenter's verdict
+ * sentences, and the lot-usage figures. These were missed the first time, and the
+ * leaks found while filming all lived here.
+ */
+describe('sentences built outside the engine', () => {
+  const check = (verdict: string, comparisonLotNo: string | null) =>
+    decidedSentence({
+      factorType: 'lot',
+      factorId: '24-117',
+      verdict,
+      decidedOn: '2026-12-21',
+      comparisonLotNo,
+      suspectOutcome: 'FAILED',
+      comparisonOutcome: 'WORKED',
+    });
+
+  it('names the comparison lot rather than calling it "a lot that worked"', () => {
+    expect(check('CONFIRMED_BAD', '24-089')).toBe(
+      'it failed side by side with lot 24-089, which passed, on the same analyzer on the same day',
+    );
+    expect(check('CLEARED', '24-089')).toBe(
+      'it passed side by side with lot 24-089, which also passed, on the same analyzer on the same day',
+    );
+  });
+
+  it('still reads correctly when no comparison lot was recorded', () => {
+    expect(check('CONFIRMED_BAD', null)).toContain('the comparison lot');
+  });
+
+  it('uses none of the banned words, in any verdict', () => {
+    for (const verdict of ['CONFIRMED_BAD', 'CLEARED', 'FIRST', 'SECOND', 'BOTH', 'NEITHER', 'INCONCLUSIVE']) {
+      for (const lot of ['24-089', null]) {
+        const sentence = check(verdict, lot);
+        expect(offences(sentence)).toEqual([]);
+        expect(sentence).not.toMatch(ISO_DATE_IN_PROSE);
+      }
+    }
+  });
+});
+
+describe('no sentence a person reads carries an ISO date', () => {
+  it('holds across the engine, the warnings and both drafts', () => {
+    const offenders = everySentence().filter((sentence) =>
+      ISO_DATE_IN_PROSE.test(sentence),
+    );
+    expect(offenders).toEqual([]);
+  });
+
+  it('holds for an expired lot, which is where it leaked', () => {
+    const expired = lab.catalog.lots.find((lot) => lot.id === 'K-288');
+    expect(expired).toBeDefined();
+    const messages = warningsForLots(['K-288'], lab.catalog.lots, AS_OF).map(
+      (warning) => warning.message,
+    );
+    expect(messages.join(' ')).toContain('expired on');
+    expect(messages.join(' ')).not.toMatch(ISO_DATE_IN_PROSE);
   });
 });
 

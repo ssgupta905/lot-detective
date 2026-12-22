@@ -65,7 +65,7 @@ describe('applySplitControl', () => {
     ['FAILED', 'WORKED', 'FIRST', "It's lot MM-88."],
     ['WORKED', 'FAILED', 'SECOND', "It's Cycler B."],
     ['FAILED', 'FAILED', 'BOTH', 'Both failed'],
-    ['WORKED', 'WORKED', 'NEITHER', 'Both worked'],
+    ['WORKED', 'WORKED', 'NEITHER', 'Both passed'],
     ['INCONCLUSIVE', 'WORKED', 'INCONCLUSIVE', 'Repeat'],
   ] as const)('%s / %s → %s', (firstWithoutSecond, secondWithoutFirst, verdict, phrase) => {
     const r = applySplitControl(labels, { firstWithoutSecond, secondWithoutFirst });

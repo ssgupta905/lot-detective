@@ -42,6 +42,8 @@ import { invoke } from '@forge/bridge';
 
 import { VERDICT_LABELS } from '../core/explain';
 import { readableDate } from '../core/dates';
+import { OUTCOME_APPEARANCE, OUTCOME_LABELS } from '../core/labrun';
+import type { Outcome } from '../core/types';
 import type {
   LotView,
   RegisterView,
@@ -291,7 +293,9 @@ const CaseFileActions = ({
               <Box xcss={fieldStyle}>
                 <Stack space="space.025">
                   <Label labelFor={`suspect-${open.id}`}>
-                    {open.split ? `${suspect.name} without ${open.otherName}` : `${suspect.name}`}
+                    {open.split
+                      ? `${capitalise(suspect.name)} without ${open.otherName}`
+                      : `Suspect ${suspect.name}`}
                   </Label>
                   <Select
                     inputId={`suspect-${open.id}`}
@@ -363,7 +367,16 @@ const CaseFileActions = ({
               {`QC runs that used ${usage.material} lot ${usage.lotNo}`}
             </Text>
             <Text size="small">
-              {`${usage.total} QC run${usage.total === 1 ? '' : 's'}, ${usage.failed} failed. In use from ${readableDate(usage.firstUsed) || 'an unknown date'} to ${readableDate(usage.lastUsed) || 'an unknown date'}.`}
+              {/* Spelled out so it reconciles with the card, which counts only the
+                  runs the statistics could use. */}
+              {`${usage.total} QC run${usage.total === 1 ? '' : 's'}: ${[
+                `${usage.failed} failed`,
+                `${usage.passed} passed`,
+                ...(usage.warning > 0 ? [`${usage.warning} with a warning`] : []),
+                ...(usage.invalid > 0
+                  ? [`${usage.invalid} invalid (not counted)`]
+                  : []),
+              ].join(', ')}. In use from ${readableDate(usage.firstUsed) || 'an unknown date'} to ${readableDate(usage.lastUsed) || 'an unknown date'}.`}
             </Text>
             <DynamicTable
               head={{
@@ -387,7 +400,14 @@ const CaseFileActions = ({
                   },
                   { key: 'date', content: readableDate(run.date) },
                   { key: 'test', content: run.assay },
-                  { key: 'outcome', content: run.outcome },
+                  {
+                    key: 'outcome',
+                    content: (
+                      <Lozenge appearance={OUTCOME_APPEARANCE[run.outcome]}>
+                        {OUTCOME_LABELS[run.outcome]}
+                      </Lozenge>
+                    ),
+                  },
                 ],
               }))}
               rowsPerPage={10}
@@ -1157,11 +1177,14 @@ interface LotUsageView {
   lastUsed: string | null;
   total: number;
   failed: number;
+  passed: number;
+  warning: number;
+  invalid: number;
   runs: {
     key: string;
     date: string;
     assay: string;
-    outcome: string;
+    outcome: Outcome;
     demo: boolean;
     simulated: boolean;
   }[];
@@ -1189,6 +1212,16 @@ const GetStarted = () => {
   const [spaceKey, setSpaceKey] = useState<string | null>(null);
   const [resetMessage, setResetMessage] = useState<string | null>(null);
   const [example, setExample] = useState<{ key: string; assay: string } | null>(null);
+  /**
+   * False once this component is gone. The load and the reset run as a loop of calls
+   * from here, and leaving the tab now unmounts it; without this the loop would carry
+   * on, and coming back and pressing the button again would run a second loop over the
+   * same work list.
+   */
+  const alive = useRef(true);
+  useEffect(() => () => {
+    alive.current = false;
+  }, []);
 
   const findExample = async () => {
     setBusy('example');
@@ -1240,7 +1273,7 @@ const GetStarted = () => {
       let progress = started.progress;
       setView((current) => (current === null ? current : { ...current, seed: progress }));
       let guard = 0;
-      while (!progress.done && guard < 40) {
+      while (!progress.done && guard < 40 && alive.current) {
         guard += 1;
         const step = await call<SeedStep>('seedNext');
         if (!step.ok || step.progress === null) {
@@ -1285,7 +1318,7 @@ const GetStarted = () => {
     let progress: ResetProgress | null = null;
     try {
       let guard = 0;
-      while (guard < 40) {
+      while (guard < 40 && alive.current) {
         guard += 1;
         const step = await call<ResetStep>('resetNext');
         if (!step.ok || step.progress === null) {
@@ -1475,33 +1508,41 @@ const GetStarted = () => {
 
 /* --------------------------------------------------------------------- page */
 
-const App = () => (
-  // Panels are unmounted when you leave them, so each tab refetches on the way back.
-  // Without this, loading the demo lab on Get started leaves Suspects showing the
-  // empty board it rendered when the page first opened.
-  <Tabs id="lot-detective" shouldUnmountTabPanelOnChange>
-    <TabList>
-      <Tab>Suspects</Tab>
-      <Tab>Lot register</Tab>
-      <Tab>Get started</Tab>
-    </TabList>
-    <TabPanel>
-      <Box paddingBlock="space.200">
-        <Suspects />
-      </Box>
-    </TabPanel>
-    <TabPanel>
-      <Box paddingBlock="space.200">
-        <Register />
-      </Box>
-    </TabPanel>
-    <TabPanel>
-      <Box paddingBlock="space.200">
-        <GetStarted />
-      </Box>
-    </TabPanel>
-  </Tabs>
-);
+/**
+ * Tabs, controlled, rendering only the selected panel's component.
+ *
+ * `shouldUnmountTabPanelOnChange` was not enough. It tells the host to stop rendering a
+ * panel, but the app-side component stays mounted in the Forge app's own React tree, so
+ * its `useEffect` never runs again. The result: load the demo lab on Get started, click
+ * Suspects, and the empty board from page load is still there until you reload. The
+ * reverse was worse — Reset, then Suspects, and 82 QC runs were still on screen with
+ * nothing in storage.
+ *
+ * Keeping the selection in state and rendering `null` in the panels that are not
+ * selected unmounts the component on the app side, so coming back to a tab fetches
+ * again. Each panel still exists, because Tabs needs one per Tab.
+ */
+const App = () => {
+  const [selected, setSelected] = useState(0);
+  return (
+    <Tabs id="lot-detective" selected={selected} onChange={setSelected}>
+      <TabList>
+        <Tab>Suspects</Tab>
+        <Tab>Lot register</Tab>
+        <Tab>Get started</Tab>
+      </TabList>
+      <TabPanel>
+        <Box paddingBlock="space.200">{selected === 0 ? <Suspects /> : null}</Box>
+      </TabPanel>
+      <TabPanel>
+        <Box paddingBlock="space.200">{selected === 1 ? <Register /> : null}</Box>
+      </TabPanel>
+      <TabPanel>
+        <Box paddingBlock="space.200">{selected === 2 ? <GetStarted /> : null}</Box>
+      </TabPanel>
+    </Tabs>
+  );
+};
 
 ForgeReconciler.render(
   <React.StrictMode>

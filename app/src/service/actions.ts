@@ -31,7 +31,11 @@ import {
   saveReagents,
   setLotStatus,
 } from '../db/repository';
+import { decidedSentence } from './present';
 import { LabState, loadState, recompute, today } from './state';
+
+const capitalise = (text: string): string =>
+  text.charAt(0).toUpperCase() + text.slice(1);
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -374,13 +378,29 @@ export const recordCrossover = async (input: {
     decision.verdict,
     decidedOn,
   );
+  // The same sentence the card will show, naming the comparison lot rather than
+  // calling it "a lot that worked".
+  const named = capitalise(
+    decidedSentence({
+      factorType: control.factorType,
+      factorId: control.factorId,
+      verdict: decision.verdict,
+      decidedOn,
+      comparisonLotNo:
+        state.catalog.lots.find((candidate) => candidate.id === control.comparisonLotId)
+          ?.lotNo ?? null,
+      suspectOutcome: input.suspectOutcome,
+      comparisonOutcome: input.comparisonOutcome,
+    }),
+  );
+  const reason = decision.verdict === 'INCONCLUSIVE' ? decision.reason : `${named}.`;
   if (lot !== undefined && decision.status !== lot.status) {
-    await setLotStatus(lot.id, decision.status, decision.reason, decidedOn);
+    await setLotStatus(lot.id, decision.status, reason, decidedOn);
   }
   return {
     ok: true,
     id: control.id,
-    detail: decision.reason,
+    detail: reason,
     verdict: decision.verdict,
     statusNow: decision.status,
   };
@@ -396,6 +416,9 @@ export interface LotUsageView {
   lastUsed: string | null;
   total: number;
   failed: number;
+  passed: number;
+  warning: number;
+  invalid: number;
   runs: { key: string; date: string; assay: string; outcome: Outcome; demo: boolean; simulated: boolean }[];
 }
 
@@ -414,6 +437,11 @@ export const lotUsageDetail = async (lotId: string): Promise<LotUsageView | null
     lastUsed: runs[runs.length - 1]?.date ?? null,
     total: runs.length,
     failed: runs.filter((run) => run.outcome === 'FAILED').length,
+    // Counted separately so the total reconciles with the card: the card's "9 of 11"
+    // leaves out the invalid runs, and this table does not.
+    passed: runs.filter((run) => run.outcome === 'WORKED').length,
+    warning: runs.filter((run) => run.outcome === 'PARTIAL').length,
+    invalid: runs.filter((run) => run.outcome === 'INCONCLUSIVE').length,
     runs: runs.map((run) => ({
       key: run.key,
       date: run.date,

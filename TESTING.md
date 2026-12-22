@@ -41,9 +41,9 @@ Under **2. Load the demo lab**, the space picker should have chosen `LAB`. Press
 demo lab**.
 
 It creates 82 QC runs as real work items, a dozen at a time, with a progress bar. **Give
-it about 90 seconds and stay on the page** — the load runs from this page, so navigating
-away pauses it. (If you do leave, Suspects tells you it is part loaded and the same button
-carries on from where it stopped.)
+it about 90 seconds and stay on the Get started tab** — the load runs from this tab, so
+opening another tab or leaving the page pauses it. (If you do leave, Suspects tells you it
+is part loaded and the same button carries on from where it stopped.)
 
 Expect: *"The demo lab is loaded in LAB: 82 QC runs"*, and the counts to read
 **11 materials · 18 lots · 82 QC runs (82 demo, 0 simulated)**.
@@ -52,8 +52,7 @@ Everything it creates is labelled **Demo data** and **Reset** removes all of it.
 
 ## 5. Suspects
 
-Open the **Suspects** tab. If it still shows *No lots in the register yet*, reload the page
-once. The summary should read:
+Open the **Suspects** tab. The summary should read:
 
 > 82 QC runs in the last 90 days: 80 counted, 2 invalid left out.
 

@@ -14,7 +14,7 @@ import { loadControls, totals } from '../db/repository';
 import { listSpaces } from '../jira/client';
 import { RegisterView, SetupView, SuspectsView } from '../view';
 import { registerView, suspectsView } from '../service/present';
-import { loadState, recompute } from '../service/state';
+import { LabState, loadState, recompute } from '../service/state';
 import { resetNext, seedNext, seedStatus, simulate, startSeed } from '../service/seeder';
 import {
   addAnalyzer,
@@ -46,24 +46,28 @@ const EMPTY_SUSPECTS: SuspectsView = {
 const message = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
+/** The crossover checks a person has already decided, for whichever surface asks. */
+const decidedChecks = async (state: LabState) =>
+  (await loadControls())
+    .filter((control) => control.verdict !== null)
+    .map((control) => ({
+      factorType: control.factorType,
+      factorId: control.factorId,
+      verdict: control.verdict as string,
+      decidedOn: control.decidedOn,
+      comparisonLotNo:
+        state.catalog.lots.find((lot) => lot.id === control.comparisonLotId)?.lotNo ?? null,
+      suspectOutcome: control.suspectOutcome,
+      comparisonOutcome: control.comparisonOutcome,
+    }));
+
 const resolver = new Resolver();
 
 resolver.define('getSuspects', async (): Promise<SuspectsView & { problem: string | null }> => {
   try {
     // Recompute on open: a QC run logged elsewhere must show up here immediately.
     const state = await recompute();
-    const decided = (await loadControls())
-      .filter((control) => control.verdict !== null)
-      .map((control) => ({
-        factorType: control.factorType,
-        factorId: control.factorId,
-        verdict: control.verdict as string,
-        decidedOn: control.decidedOn,
-        comparisonLotNo:
-          state.catalog.lots.find((lot) => lot.id === control.comparisonLotId)?.lotNo ?? null,
-        suspectOutcome: control.suspectOutcome,
-        comparisonOutcome: control.comparisonOutcome,
-      }));
+    const decided = await decidedChecks(state);
     const seed = await seedStatus();
     const partial =
       seed.spaceKey !== null && !seed.done && seed.total > 0
@@ -84,7 +88,7 @@ resolver.define('getRegister', async (): Promise<RegisterView & { problem: strin
       state.catalog.lots,
       state.asOf,
     );
-    return { ...registerView(state, warnings), problem: null };
+    return { ...registerView(state, warnings, await decidedChecks(state)), problem: null };
   } catch (error) {
     console.error('Lot Detective could not load the lot register', error);
     return {

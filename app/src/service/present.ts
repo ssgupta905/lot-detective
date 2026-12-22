@@ -27,9 +27,7 @@ export const lotView = (lot: Lot, state: LabState): LotView => {
   const material = state.catalog.reagents.find(
     (candidate) => candidate.id === lot.reagentId,
   );
-  const demoLots = state.runs.some(
-    (run) => run.demo === true && run.lotIds.includes(lot.id),
-  );
+
   return {
     id: lot.id,
     lotNo: lot.lotNo,
@@ -44,7 +42,7 @@ export const lotView = (lot: Lot, state: LabState): LotView => {
     statusLozenge: LOT_STATUS_LOZENGE[lot.status],
     statusReason: state.reasons.get(lot.id) ?? null,
     runs: state.usage.get(lot.id)?.runs ?? 0,
-    demo: demoLots,
+    demo: state.demoLotIds.has(lot.id),
   };
 };
 
@@ -86,14 +84,21 @@ export interface DecidedCheck {
   comparisonOutcome: string | null;
 }
 
-/** "it failed side by side with lot 24-089, which passed" */
-const decidedSentence = (check: DecidedCheck): string => {
+/**
+ * "it failed side by side with lot 24-089, which passed, on the same analyzer on the
+ * same day". Built here, from the recorded check, rather than stored: a check recorded
+ * before this wording existed still reads correctly.
+ */
+export const decidedSentence = (check: DecidedCheck): string => {
   const comparison =
     check.comparisonLotNo === null ? 'the comparison lot' : `lot ${check.comparisonLotNo}`;
+  const sameDay = 'on the same analyzer on the same day';
   if (check.verdict === 'CONFIRMED_BAD') {
-    return `it failed side by side with ${comparison}, which passed`;
+    return `it failed side by side with ${comparison}, which passed, ${sameDay}`;
   }
-  if (check.verdict === 'CLEARED') return `it passed side by side with ${comparison}`;
+  if (check.verdict === 'CLEARED') {
+    return `it passed side by side with ${comparison}, which also passed, ${sameDay}`;
+  }
   if (check.verdict === 'FIRST') return 'the lot failed where the analyzer did not';
   if (check.verdict === 'SECOND') return 'the analyzer failed where the lot did not';
   if (check.verdict === 'BOTH') return 'both failed on their own';
@@ -199,7 +204,11 @@ export const suspectsView = (
   partialLoad,
 });
 
-export const registerView = (state: LabState, warnings: RegisterView['warnings']): RegisterView => ({
+export const registerView = (
+  state: LabState,
+  warnings: RegisterView['warnings'],
+  decidedChecks: readonly DecidedCheck[] = [],
+): RegisterView => ({
   materials: state.catalog.reagents.map((material) => ({
     id: material.id,
     name: material.name,
@@ -209,7 +218,20 @@ export const registerView = (state: LabState, warnings: RegisterView['warnings']
     catalogNo: material.catalogNo,
     lots: state.catalog.lots
       .filter((lot) => lot.reagentId === material.id)
-      .map((lot) => lotView(lot, state)),
+      .map((lot) => {
+        const view = lotView(lot, state);
+        // A check recorded before the wording changed still reads correctly, because
+        // the sentence is built now rather than read back from the row.
+        const decided = decidedChecks.find(
+          (check) => check.factorType === 'lot' && check.factorId === lot.id,
+        );
+        return decided === undefined
+          ? view
+          : {
+              ...view,
+              statusReason: `${decidedSentence(decided).charAt(0).toUpperCase()}${decidedSentence(decided).slice(1)}.`,
+            };
+      }),
   })),
   analyzers: analyzerOptions(state.catalog),
   procedures: procedureOptions(state.catalog),

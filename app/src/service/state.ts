@@ -21,6 +21,7 @@ import {
   StoredRun,
   loadCatalog,
   loadControls,
+  loadDemoLotIds,
   loadLotReasons,
   loadRuns,
   setLotStatus,
@@ -36,6 +37,11 @@ export interface LabState {
   board: FactorStats[];
   usage: ReturnType<typeof lotUsage>;
   reasons: Map<string, string>;
+  /**
+   * Lots that Load demo lab wrote. Read from the lot's own row, not from whether a demo
+   * run happens to use it: a fresh demo lot with no QC runs yet is still demo data.
+   */
+  demoLotIds: Set<string>;
 }
 
 /**
@@ -50,10 +56,11 @@ export const loadState = async (): Promise<LabState> => {
   // Once, before the three parallel reads: every one of them needs the tables to
   // exist, and the first use of the app is often a read, not the Get started button.
   await ensureSchema();
-  const [catalog, runs, reasons] = await Promise.all([
+  const [catalog, runs, reasons, demoLotIds] = await Promise.all([
     loadCatalog(),
     loadRuns(),
     loadLotReasons(),
+    loadDemoLotIds(),
   ]);
   const analyses = analyzeAll(runs, { asOf });
   return {
@@ -64,6 +71,7 @@ export const loadState = async (): Promise<LabState> => {
     board: suspectBoard(analyses),
     usage: lotUsage(analyses),
     reasons,
+    demoLotIds,
   };
 };
 

@@ -1,4 +1,4 @@
-import { daysBetween } from './dates';
+import { daysBetween, readableDate } from './dates';
 import type { AnalysisState, AssayAnalysis, Catalog, FactorRef, Lot, LotStatus } from './types';
 
 export type WarningLevel = 'danger' | 'warning' | 'info';
@@ -55,7 +55,7 @@ export function warningsForLots(
     if (lot.expiry) {
       const days = daysBetween(asOf, lot.expiry);
       if (days < 0) {
-        out.push({ lotId, level: 'warning', code: 'EXPIRED', message: `${name} expired on ${lot.expiry}.` });
+        out.push({ lotId, level: 'warning', code: 'EXPIRED', message: `${name} expired on ${readableDate(lot.expiry)}.` });
       } else if (days <= expiresSoonDays) {
         const when = days === 0 ? 'today' : `in ${days} day${days === 1 ? '' : 's'}`;
         out.push({ lotId, level: 'info', code: 'EXPIRES_SOON', message: `${name} expires ${when}.` });
