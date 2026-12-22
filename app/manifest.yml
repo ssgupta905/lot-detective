@@ -1,0 +1,214 @@
+app:
+  id: ari:cloud:ecosystem::app/dbd3bd0a-fcd1-4263-9e92-0a6759844b75
+  runtime:
+    name: nodejs24.x
+    memoryMB: 512
+
+modules:
+  # The run panel, on every work item. Collapsed, it shows a lozenge, so a warning is
+  # visible without anyone opening anything.
+  jira:issueContext:
+    - key: run-panel
+      resource: run-panel
+      render: native
+      resolver:
+        function: run-panel-resolver
+      dynamicProperties:
+        function: run-panel-status
+      title: Lot Detective
+      # The collapsed button renders the title and the label side by side, so making
+      # both "Lot Detective" truncated to "Lot Detec… Lot Dete".
+      label: QC run
+      description: The materials and outcome of this QC run, and any lot warnings.
+
+  # Suspects, the lot register and Get started. One global page per app is the
+  # platform limit, so the three surfaces are tabs inside it rather than sidebar
+  # routes: no client-side routing to go wrong, and one URL to share.
+  jira:globalPage:
+    - key: lot-detective
+      resource: board
+      render: native
+      resolver:
+        function: board-resolver
+      title: Lot Detective
+
+  # Makes a run's materials searchable in JQL, so no custom field has to be created
+  # on the judge's site.
+  jira:entityProperty:
+    - key: labrun-index
+      entityType: issue
+      propertyKey: labrun
+      values:
+        - path: lots
+          type: text
+          searchAlias: labRunLots
+        - path: reagents
+          type: text
+          searchAlias: labRunReagents
+        - path: assay
+          type: string
+          searchAlias: labRunAssay
+        - path: outcome
+          type: string
+          searchAlias: labRunOutcome
+        - path: instrument
+          type: string
+          searchAlias: labRunInstrument
+        - path: protocol
+          type: string
+          searchAlias: labRunProtocol
+        - path: runDate
+          type: date
+          searchAlias: labRunDate
+        - path: flagged
+          type: text
+          searchAlias: labRunFlagged
+
+  sql:
+    - key: main
+      engine: mysql
+
+  rovo:agent:
+    - key: lab-detective
+      name: Lab Detective
+      description: Explains which reagent, calibrator or control lot is behind a run of failing QC, and drafts the supplier complaint. Never blames a person, and holds no patient data.
+      prompt: resource:agent-prompt;prompt.txt
+      conversationStarters:
+        - Why does troponin QC keep failing?
+        - Which lots are under suspicion?
+        - Draft the supplier complaint for the confirmed bad lot
+        - Write the traceability record for my last three QC runs
+      actions:
+        - list-suspects
+        - explain-suspect
+        - plan-crossover
+        - draft-supplier-report
+        - traceability-record
+
+  action:
+    - key: list-suspects
+      name: List suspects
+      function: listSuspects
+      actionVerb: GET
+      description: |
+        Returns the lots, analyzers and procedure versions Lot Detective suspects of
+        causing failed QC runs, each with its run counts, comparison failure rate and
+        plain-language odds. Never returns people or patient data.
+      inputs:
+        assay:
+          title: Test
+          type: string
+          required: false
+          description: "Narrow to one test, for example 'hs-Troponin I', 'Creatinine' or 'PT/INR'. Omit for every test."
+
+    - key: explain-suspect
+      name: Explain a suspect
+      function: explainSuspect
+      actionVerb: GET
+      description: |
+        Returns the evidence behind one suspect: the plain-words sentences, QC run
+        counts, p-value and adjusted q-value, split counts when another factor is
+        confounded with it, the work item keys behind the numbers, and the crossover
+        check.
+      inputs:
+        factor:
+          title: Factor
+          type: string
+          required: true
+          description: "The suspect to explain, as it appears in list-suspects: either the factor id (for example 'lot:24-117') or its name (for example 'lot 24-117' or 'Chemistry analyzer B')."
+        assay:
+          title: Test
+          type: string
+          required: false
+          description: "The test the suspect belongs to, if the name is ambiguous."
+
+    - key: plan-crossover
+      name: Plan a crossover check
+      function: planCrossover
+      actionVerb: GET
+      description: |
+        Returns the design of the crossover check that would confirm or clear a suspect:
+        which lots to compare, on which analyzer, and what each result would mean.
+        Returns the design only; a person creates and records the run.
+      inputs:
+        factor:
+          title: Factor
+          type: string
+          required: true
+          description: "The suspect to design a crossover check for, as it appears in list-suspects."
+        assay:
+          title: Test
+          type: string
+          required: false
+          description: "The test the suspect belongs to, if the name is ambiguous."
+
+    - key: draft-supplier-report
+      name: Get the facts for a supplier complaint
+      function: supplierReport
+      actionVerb: GET
+      description: |
+        Returns the facts for a complaint to a manufacturer about a bad lot: material,
+        catalogue and lot numbers, received, expiry and in-use dates, every QC run that
+        used it, the comparison lot's record and the crossover result. Never contacts
+        anyone.
+      inputs:
+        lot:
+          title: Lot
+          type: string
+          required: true
+          description: "The lot to complain about, for example '24-117', or its lot id."
+
+    - key: traceability-record
+      name: Write a traceability record
+      function: traceabilityRecord
+      actionVerb: GET
+      description: |
+        Returns an exact traceability record for the given QC runs: every material with
+        its manufacturer, catalogue number and lot number, the analyzer, and the
+        procedure version, so the record shows what was actually used.
+      inputs:
+        runKeys:
+          title: Run work item keys
+          type: string
+          required: true
+          description: "Comma-separated work item keys of the QC runs, for example 'LAB-14, LAB-21'."
+
+  # Applies the Forge SQL schema after install. The Get started page also applies it on
+  # demand, so nobody waits for the trigger.
+  scheduledTrigger:
+    - key: schema-trigger
+      function: runMigration
+      interval: hour
+
+  function:
+    - key: run-panel-resolver
+      handler: index.runPanelResolver
+    - key: run-panel-status
+      handler: index.runPanelStatus
+    - key: board-resolver
+      handler: index.boardResolver
+    - key: runMigration
+      handler: index.runMigration
+    - key: listSuspects
+      handler: index.listSuspects
+    - key: explainSuspect
+      handler: index.explainSuspect
+    - key: planCrossover
+      handler: index.planCrossover
+    - key: supplierReport
+      handler: index.supplierReport
+    - key: traceabilityRecord
+      handler: index.traceabilityRecord
+
+resources:
+  - key: run-panel
+    path: src/frontend/runPanel.tsx
+  - key: board
+    path: src/frontend/board.tsx
+  - key: agent-prompt
+    path: src/agent
+
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
