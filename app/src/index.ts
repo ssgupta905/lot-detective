@@ -11,4 +11,5 @@ export {
   planCrossover,
   supplierReport,
   traceabilityRecord,
+  openInvestigationAction,
 } from './rovo/actions';

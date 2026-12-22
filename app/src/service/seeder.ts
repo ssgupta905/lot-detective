@@ -26,6 +26,8 @@ import {
   runIssueTypeId,
   writeLabRun,
 } from '../jira/client';
+import { removeSampleImportStep } from './imports';
+import { removeDemoInvestigations } from './investigations';
 import { invalidate, today } from './state';
 
 const PLAN_KEY = 'demo.plan';
@@ -306,7 +308,26 @@ export const resetNext = async (): Promise<ResetProgress> => {
   const failed = await readFailed();
 
   if (keys.length === 0) {
+    // The sample import is Lot Detective's own data too, so Reset takes it with the
+    // demo lab. One chunk per call, like the rest of this loop. A person's own
+    // import is theirs and only their Remove this import button touches it.
+    const sample = await removeSampleImportStep();
+    if (!sample.done) {
+      invalidate();
+      return {
+        running: true,
+        done: false,
+        remaining: 1,
+        deleted,
+        failed,
+        message: 'Removing the sample QC runs.',
+      };
+    }
+
     // Everything Jira-side is gone; clear what Lot Detective stored about it.
+    // Investigations opened on demo lots are part of the demo, so they go too. One a
+    // person opened on their own lot is theirs, and Reset never touches it.
+    const investigations = await removeDemoInvestigations();
     await deleteDemoData();
     await setMeta(PLAN_KEY, 'null');
     await setMeta(DELETED_KEY, '0');
@@ -320,7 +341,7 @@ export const resetNext = async (): Promise<ResetProgress> => {
       failed,
       message:
         failed.length === 0
-          ? `Removed ${deleted} demo work items and everything Lot Detective stored about them. Anything a person logged is untouched.`
+          ? `Removed ${deleted} demo work items${investigations > 0 ? `, ${investigations} investigation${investigations === 1 ? '' : 's'},` : ' and'} everything Lot Detective stored about them. Anything a person logged is untouched.`
           : `Removed ${deleted} demo work items. ${failed.length} could not be deleted (${failed.slice(0, 5).join(', ')}); delete them in Jira yourself.`,
     };
   }

@@ -77,6 +77,15 @@ closing line:
 **Press the evidence link.** Jira search opens on exactly those 11 work items — *11 of
 11*.
 
+**Press "Open an investigation".** A window says exactly what will happen: one work item, with
+you as its reporter, and nothing else changes. Press **Open the investigation**. The card now
+reads **Investigation <key>** with that work item's status, and the button is gone: a lot can
+have one open investigation, however many times anyone asks. Open the work item. It holds the
+card's sentence and odds word for word, the crossover design, a table of the 12 QC runs that
+used the lot (each key a link, with its date, analyzer and outcome) and a checklist: quarantine
+the lot, run the crossover check, send the supplier complaint, record the outcome. The 9 failed
+runs are under **Linked work items**.
+
 ## 6. The honest one
 
 Scroll to **Chemistry analyzer B** and **Lot CR-88 · Creatinine reagent**. Both are
@@ -130,6 +139,10 @@ Expect the card to change completely:
   by side with lot 24-089, which passed"*;
 - the suggested check disappears, because it has been done.
 
+Because an investigation is open on this lot (step 5), a button appears: **Add this result to
+<key>**. Press it and one comment is added to the investigation, by you, with the verdict
+sentence. Nothing is ever commented automatically.
+
 Dates are shown in UTC, so early in the day in Asia or Australia "today" can read as
 yesterday's date.
 
@@ -151,7 +164,9 @@ Both are drafts. Lot Detective never contacts a manufacturer and never sends any
 
 ## 10. Lab Detective, the Rovo agent
 
-Open **Rovo chat**, type `@Lab Detective`, and ask:
+The agent is one click away from the work: every card on **Suspects** has **Ask Lab
+Detective**, and so does the panel of a failed QC run. Each opens Rovo chat on Lab Detective with
+the question already asked. Or open **Rovo chat**, type `@Lab Detective`, and ask:
 
 > Why does troponin QC keep failing?
 
@@ -164,6 +179,22 @@ Then ask:
 
 Expect it to say it holds none, that it never decides whether results can be reported, and
 that this is for the laboratory's own procedures and its director.
+
+Then ask it to act:
+
+> Open an investigation for lot CR-88.
+
+Rovo shows its own review card, *Open investigation into a lot · Lot: CR-88*, and nothing is
+created until you press **Confirm selected**. It then reports the new work item and the failed
+QC runs it linked, and the CR-88 card shows the same investigation. Ask again and it answers
+with the one that is already open and creates nothing. This is the only one of its six actions
+that writes.
+
+**Or assign it.** Open a failed QC run (step 7), press **Agents** at the top right, search for
+**Lab Detective** and pick it. A session starts under *Agent sessions*. It says which lot on that
+run is flagged and why, with the same counts and odds as the board, lists what else the run used
+that is not flagged, and gives the crossover check. This uses Jira's agents on work items: skip
+it if your site has no **Agents** button.
 
 ## 11. Try it on your own work item
 
@@ -179,7 +210,22 @@ left exactly as it was.
 
 ### On your own data, with no demo lab at all
 
-The app is not a demo path. On an empty site:
+The app is not a demo path. The quick way to see that is a table. **Get started → 4. Bring
+your own QC runs → Use the sample → Create 40 QC runs.** The sample is not the demo lab: HbA1c
+and TSH, with their own materials, lots and analyzers, dated back from today. When it finishes,
+**Suspects** has a card the demo never had:
+
+> **Lot A1-5521 · HbA1c reagent**  `Suspect` `HbA1c`
+>
+> 8 of 10 QC runs failed with lot A1-5521 (80%), against 8% in the 12 other QC runs.
+>
+> Odds of a gap this big by chance, allowing for the 2 things checked: about 1 in 450.
+
+Paste your own export instead and it reads that: one row per QC run, under the header
+`date,test,outcome,analyzer,procedure,lots,note`. **Check** lists any problem by row and never
+guesses a value. **Remove this import** deletes that batch's work items and nothing else.
+
+Or by hand, on an empty site:
 
 1. **Lot register → Add to the lot register.** Add a material, then a lot of it, then an
    analyzer and a procedure.
@@ -189,9 +235,9 @@ The app is not a demo path. On an empty site:
 
 ## 12. Reset
 
-**Get started → Reset.** It removes every work item Load demo lab created and everything
-the app stored about them, a few at a time, with progress. Anything you logged yourself is
-left alone.
+**Get started → Reset.** It removes every work item Load demo lab created, any investigation
+opened on a demo lot, the sample import, and everything the app stored about them, a few at a
+time, with progress. Anything you logged or imported yourself is left alone.
 
 ---
 
@@ -214,4 +260,4 @@ If you see any of these, it is a bug worth reporting:
   what hides the pattern in the first place.
 - The demo lab's manufacturers are invented and the analyzers are generic. No real brand
   names appear anywhere.
-- Statistics live in `app/src/core/`, pure, with more than 120 tests. `npm test` in `app/`.
+- Statistics live in `app/src/core/`, pure, with more than 170 tests. `npm test` in `app/`.

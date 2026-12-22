@@ -12,6 +12,7 @@ import { readableDate } from '../core/dates';
 import { methodsParagraph, supplierReportFacts } from '../core/facts';
 import { ANALYSIS_DEFAULTS } from '../core/analyze';
 import { suspectView } from '../service/present';
+import { liveInvestigations, openInvestigation } from '../service/investigations';
 import { LabState, controlsFor, findFactors, findLot, loadState } from '../service/state';
 import { SuspectView } from '../view';
 
@@ -57,7 +58,16 @@ const resolveFactor = async (
   const state = await loadState();
   const matches = findFactors(state, factor, assay);
   if (matches.length === 0) return { ok: false, payload: notFound(factor, state) };
-  const views = matches.map((stats) => suspectView(stats, state));
+  const refs = (await liveInvestigations()).map((investigation) => ({
+    lotId: investigation.lotId,
+    ref: {
+      issueKey: investigation.issueKey,
+      status: investigation.status,
+      statusCategory: investigation.statusCategory,
+      closed: investigation.closed,
+    },
+  }));
+  const views = matches.map((stats) => suspectView(stats, state, [], refs));
   if (views.length > 1) {
     const flagged = views.filter((view) => view.state !== 'CLEAR');
     if (flagged.length !== 1) {
@@ -76,7 +86,16 @@ const asText = (value: unknown): string | undefined =>
 export const listSuspects = async (payload: unknown) => {
   const assay = asText((payload as { assay?: string })?.assay);
   const state = await loadState();
-  const all = state.board.map((stats) => suspectView(stats, state));
+  const refs = (await liveInvestigations()).map((investigation) => ({
+    lotId: investigation.lotId,
+    ref: {
+      issueKey: investigation.issueKey,
+      status: investigation.status,
+      statusCategory: investigation.statusCategory,
+      closed: investigation.closed,
+    },
+  }));
+  const all = state.board.map((stats) => suspectView(stats, state, [], refs));
   const suspects =
     assay === undefined
       ? all
@@ -111,6 +130,7 @@ export const listSuspects = async (payload: unknown) => {
       cannotSeparateFrom: view.confoundedWith,
       workItems: view.runKeys,
       lotStatus: view.lot?.status ?? null,
+      investigation: view.investigation?.issueKey ?? null,
       demoQcRuns: view.demoRuns,
       simulatedQcRuns: view.simulatedRuns,
     })),
@@ -163,6 +183,8 @@ export const explainSuspect = async (payload: unknown) => {
     splitCounts: view.strata,
     workItems: view.runKeys,
     crossoverCheck: view.crossover,
+    investigation: view.investigation?.issueKey ?? null,
+    investigationStatus: view.investigation?.status ?? null,
     crossoverChecksRecorded: controls.map((control) => ({
       plan: control.plan,
       suspectOutcome: control.suspectOutcome,
@@ -291,6 +313,43 @@ export const supplierReport = async (payload: unknown) => {
       facts === null
         ? `Lot ${lotQuery} is in the register but has no QC runs recorded against it.`
         : `Facts for lot ${facts.lotNo} of ${facts.reagent}.`,
+  };
+};
+
+/* ---------------------------------------------------------- open-investigation */
+
+/**
+ * The only action that writes. Rovo asks the person to confirm a CREATE action before
+ * it runs, so the confirmation is what authorises it; the name and description above
+ * are written to say plainly what will be made.
+ */
+export const openInvestigationAction = async (payload: unknown) => {
+  const input = (payload ?? {}) as { lot?: string; spaceKey?: string };
+  const lotQuery = asText(input.lot);
+  if (lotQuery === undefined) {
+    return { ok: false, note: NOTE, message: 'Say which lot to investigate.' };
+  }
+  const state = await loadState();
+  const lot = findLot(state.catalog, lotQuery);
+  if (lot === undefined) {
+    return {
+      ok: false,
+      note: NOTE,
+      message: `No lot called "${lotQuery}" is in the lot register.`,
+    };
+  }
+  const result = await openInvestigation({
+    lotId: lot.id,
+    spaceKey: asText(input.spaceKey) ?? null,
+  });
+  return {
+    ok: result.ok,
+    note: NOTE,
+    created: result.created,
+    workItem: result.issueKey,
+    message: result.detail,
+    whoActs:
+      'The work item is created as the person who confirmed this action, and they are its reporter. Lot Detective changes nothing else.',
   };
 };
 

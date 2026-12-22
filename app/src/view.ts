@@ -33,9 +33,13 @@ export interface LotView {
   status: LotStatus;
   statusLozenge: LozengeView;
   statusReason: string | null;
+  /** Shown in the register so the work is visible from both places. */
+  investigation: InvestigationRef | null;
   /** QC runs in the analysis window that used this lot. */
   runs: number;
   demo: boolean;
+  /** Where the lot came from: Demo data, Imported, or Logged by a person. */
+  source: 'Demo data' | 'Imported' | 'Logged';
 }
 
 export interface OptionView {
@@ -136,6 +140,18 @@ export interface SuspectView {
   /** How many of the counted runs are demo or simulated. */
   demoRuns: number;
   simulatedRuns: number;
+  /** The investigation open for this lot, if a person opened one. */
+  investigation: InvestigationRef | null;
+  /** True when a crossover result exists that has not been added to it yet. */
+  crossoverToShare: boolean;
+}
+
+/** An investigation work item, with its live status from Jira. */
+export interface InvestigationRef {
+  issueKey: string;
+  status: string | null;
+  statusCategory: string | null;
+  closed: boolean;
 }
 
 export interface SuspectsView {
@@ -192,6 +208,51 @@ export interface SetupView {
   /** The space key the demo lab belongs in, per the plan. */
   preferredSpaceKey: string;
   preferredSpaceExists: boolean;
+  /** Bring your own QC runs: the import still being created, if there is one. */
+  importing: {
+    id: string | null;
+    running: boolean;
+    done: boolean;
+    created: number;
+    total: number;
+    spaceKey: string | null;
+    message: string;
+  };
+  /** Every import, newest first. */
+  imports: ImportBatchView[];
+  /** The exact header a pasted table needs. */
+  importHeader: string;
+  importMaxRows: number;
+}
+
+export interface ImportBatchView {
+  id: string;
+  label: string;
+  spaceKey: string;
+  total: number;
+  created: number;
+  done: boolean;
+  sample: boolean;
+}
+
+export interface ImportPreviewView {
+  ok: boolean;
+  rows: number;
+  seen: number;
+  problems: { rowNo: number; message: string }[];
+  ignoredColumns: string[];
+  sample: {
+    rowNo: number;
+    date: string;
+    assay: string;
+    outcome: Outcome;
+    analyzer: string;
+    lots: string;
+  }[];
+  tests: string[];
+  newMaterials: number;
+  newLots: number;
+  message: string;
 }
 
 /** The facts behind a draft, plus the plain template the case file shows without Rovo. */

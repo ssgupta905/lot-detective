@@ -35,16 +35,20 @@ import ForgeReconciler, {
   TabPanel,
   Tabs,
   Text,
+  TextArea,
   Textfield,
   xcss,
 } from '@forge/react';
-import { invoke } from '@forge/bridge';
+import { invoke, rovo } from '@forge/bridge';
 
 import { VERDICT_LABELS } from '../core/explain';
 import { readableDate } from '../core/dates';
+import { AGENT_KEY, AGENT_NAME, askAboutFactorPrompt } from '../core/ask';
 import { OUTCOME_APPEARANCE, OUTCOME_LABELS } from '../core/labrun';
 import type { Outcome } from '../core/types';
 import type {
+  ImportPreviewView,
+  InvestigationRef,
   LotView,
   RegisterView,
   SetupView,
@@ -64,6 +68,43 @@ const fieldStyle = xcss({ maxWidth: '320px' });
 
 const capitalise = (text: string): string =>
   text.charAt(0).toUpperCase() + text.slice(1);
+
+/**
+ * Whether Rovo is on for this site. Undefined while the answer is still coming, so the
+ * button can stay hidden rather than flicker in and then out again.
+ */
+const useRovoEnabled = (): boolean | undefined => {
+  const [enabled, setEnabled] = useState<boolean | undefined>(undefined);
+  useEffect(() => {
+    let current = true;
+    void (async () => {
+      try {
+        const answer = await rovo.isEnabled();
+        if (current) setEnabled(answer);
+      } catch {
+        // A site without Rovo should show no button at all, not a broken one.
+        if (current) setEnabled(false);
+      }
+    })();
+    return () => {
+      current = false;
+    };
+  }, []);
+  return enabled;
+};
+
+/**
+ * Opens Rovo chat on Lab Detective with a prompt that names the thing being asked
+ * about. Deliberately not awaited: on this platform the promise does not settle while
+ * the chat stays open, so nothing may be chained after it.
+ */
+const askLabDetective = (prompt: string): void => {
+  void rovo
+    .open({ type: 'forge', agentKey: AGENT_KEY, agentName: AGENT_NAME, prompt })
+    .catch((error: unknown) => {
+      console.error('Could not open Rovo chat', error);
+    });
+};
 
 const percent = (rate: number): string =>
   Number.isFinite(rate) ? `${Math.round(rate * 100)}%` : 'n/a';
@@ -153,6 +194,8 @@ const CaseFileActions = ({
   const [usage, setUsage] = useState<LotUsageView | null>(null);
   const [drafts, setDrafts] = useState<DraftsView | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
+  const [preview, setPreview] = useState<InvestigationPreview | null>(null);
+  const [spaceKey, setSpaceKey] = useState<string | null>(null);
 
   const copy = async (text: string, which: string) => {
     try {
@@ -166,6 +209,7 @@ const CaseFileActions = ({
   };
   const [suspectOutcome, setSuspectOutcome] = useState('FAILED');
   const [comparisonOutcome, setComparisonOutcome] = useState('WORKED');
+  const rovoEnabled = useRovoEnabled();
 
   const mine = (checks ?? []).filter(
     (check) =>
@@ -213,6 +257,48 @@ const CaseFileActions = ({
     }
   };
 
+  const showPreview = async () => {
+    if (suspect.lot === null) return;
+    setBusy('preview');
+    setResult(null);
+    try {
+      const response = await call<{
+        ok: boolean;
+        preview?: InvestigationPreview;
+        detail?: string;
+      }>('investigationPreview', { lotId: suspect.lot.id });
+      if (response.ok && response.preview !== undefined) {
+        setPreview(response.preview);
+        setSpaceKey(response.preview.spaceKey);
+      } else {
+        setResult({ ok: false, detail: response.detail ?? 'Nothing to investigate.' });
+      }
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const confirmOpen = async () => {
+    if (suspect.lot === null) return;
+    setBusy('open');
+    try {
+      const response = await call<OpenResult>('openInvestigation', {
+        lotId: suspect.lot.id,
+        spaceKey,
+      });
+      setPreview(null);
+      setResult({ ok: response.ok, detail: response.detail });
+      if (response.ok) onChanged();
+    } catch (caught) {
+      setResult({
+        ok: false,
+        detail: caught instanceof Error ? caught.message : String(caught),
+      });
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const showDrafts = async () => {
     if (suspect.lot === null) return;
     setBusy('drafts');
@@ -234,6 +320,21 @@ const CaseFileActions = ({
   return (
     <Stack space="space.100">
       <ButtonGroup label={`Actions for ${suspect.title}`}>
+        {rovoEnabled === true && (
+          <Button
+            onClick={() =>
+              askLabDetective(
+                askAboutFactorPrompt({
+                  name: suspect.name,
+                  assay: suspect.assay,
+                  flagged: suspect.state === 'SUSPECT' ? 'SUSPECT' : 'WATCH',
+                }),
+              )
+            }
+          >
+            Ask Lab Detective
+          </Button>
+        )}
         {open === undefined && suspect.crossover !== null && mine.length === 0 && (
           <Button
             appearance="primary"
@@ -250,6 +351,29 @@ const CaseFileActions = ({
               : suspect.confoundedWith.length > 0
                 ? 'Plan the split check'
                 : 'Plan the crossover check'}
+          </Button>
+        )}
+        {/* Opening an investigation is for a lot the statistics have made a suspect,
+            not for something merely worth watching. */}
+        {suspect.lot !== null &&
+          suspect.state === 'SUSPECT' &&
+          (suspect.investigation === null || suspect.investigation.closed) && (
+            <Button isDisabled={busy !== null} onClick={() => void showPreview()}>
+              {busy === 'preview' ? 'Preparing' : 'Open an investigation'}
+            </Button>
+          )}
+        {suspect.crossoverToShare && suspect.investigation !== null && (
+          <Button
+            isDisabled={busy !== null}
+            onClick={() =>
+              void act('share', 'addCrossoverToInvestigation', {
+                lotId: suspect.lot?.id,
+              })
+            }
+          >
+            {busy === 'share'
+              ? 'Adding'
+              : `Add this result to ${suspect.investigation.issueKey}`}
           </Button>
         )}
         {suspect.lot !== null && (
@@ -359,6 +483,74 @@ const CaseFileActions = ({
             }.`}
           </Text>
         ))}
+
+      {suspect.investigation !== null && (
+        <InvestigationChip open={suspect.investigation} />
+      )}
+
+      <ModalTransition>
+        {preview !== null && (
+          <Modal onClose={() => setPreview(null)}>
+            <ModalHeader>
+              <ModalTitle>Open an investigation</ModalTitle>
+            </ModalHeader>
+            <ModalBody>
+              <Stack space="space.150">
+                <Text>
+                  One work item will be created, with you as its reporter. Nothing else
+                  changes.
+                </Text>
+                <Stack space="space.050">
+                  <Text weight="bold">Summary</Text>
+                  <Text>{preview.summary}</Text>
+                </Stack>
+                <Box xcss={fieldStyle}>
+                  <Stack space="space.025">
+                    <Label labelFor={`space-${suspect.factorId}`}>Space</Label>
+                    <Textfield
+                      id={`space-${suspect.factorId}`}
+                      defaultValue={preview.spaceKey ?? ''}
+                      placeholder="LAB"
+                      onChange={(event) => {
+                        setSpaceKey(
+                          String((event.target as { value?: unknown }).value ?? ''),
+                        );
+                      }}
+                    />
+                  </Stack>
+                </Box>
+                <Stack space="space.050">
+                  <Text weight="bold">It will contain</Text>
+                  <Text size="small">
+                    {`The evidence exactly as this card states it; a table of the ${preview.runs} QC runs that used the lot; ${
+                      preview.cannotSeparate.length > 0
+                        ? `what can’t be ruled out yet (${preview.cannotSeparate.join(', ')}); `
+                        : ''
+                    }${preview.hasCrossover ? 'the crossover check that would settle it; ' : ''}and a checklist: quarantine the lot, run the crossover check, send the supplier complaint, record the outcome.`}
+                  </Text>
+                  {preview.failedRuns > 0 && (
+                    <Text size="small">
+                      {`It will also be linked to the ${preview.failedRuns} failed QC run${preview.failedRuns === 1 ? '' : 's'}, where this site allows it.`}
+                    </Text>
+                  )}
+                </Stack>
+              </Stack>
+            </ModalBody>
+            <ModalFooter>
+              <Button appearance="subtle" onClick={() => setPreview(null)}>
+                Cancel
+              </Button>
+              <Button
+                appearance="primary"
+                isDisabled={busy !== null}
+                onClick={() => void confirmOpen()}
+              >
+                {busy === 'open' ? 'Opening' : 'Open the investigation'}
+              </Button>
+            </ModalFooter>
+          </Modal>
+        )}
+      </ModalTransition>
 
       {usage !== null && (
         <Box padding="space.150" backgroundColor="elevation.surface.sunken">
@@ -1082,13 +1274,16 @@ const Register = () => {
                       {lot.statusReason !== null && (
                         <Text size="small">{lot.statusReason}</Text>
                       )}
+                      {lot.investigation !== null && (
+                        <InvestigationChip open={lot.investigation} />
+                      )}
                     </Stack>
                   ),
                 },
                 { key: 'runs', content: String(lot.runs) },
                 { key: 'received', content: readableDate(lot.received) || '—' },
                 { key: 'expiry', content: readableDate(lot.expiry) || '—' },
-                { key: 'source', content: lot.demo ? 'Demo data' : 'Logged' },
+                { key: 'source', content: lot.source },
               ],
             }))}
             rowsPerPage={10}
@@ -1159,6 +1354,45 @@ interface CrossoverView {
   split: boolean;
   otherName: string | null;
 }
+
+interface InvestigationPreview {
+  summary: string;
+  spaceKey: string | null;
+  runs: number;
+  failedRuns: number;
+  cannotSeparate: string[];
+  hasCrossover: boolean;
+}
+
+interface OpenResult {
+  ok: boolean;
+  created?: boolean;
+  issueKey?: string | null;
+  detail: string;
+}
+
+/** The work item an investigation lives in, with its live status. */
+const InvestigationChip = ({ open }: { open: InvestigationRef }) => (
+  <Inline space="space.075" alignBlock="center" shouldWrap>
+    <Text size="small">Investigation</Text>
+    <Link href={`/browse/${open.issueKey}`} openNewTab>
+      {open.issueKey}
+    </Link>
+    {open.status !== null && (
+      <Lozenge
+        appearance={
+          open.statusCategory === 'done'
+            ? 'success'
+            : open.statusCategory === 'indeterminate'
+              ? 'inprogress'
+              : 'default'
+        }
+      >
+        {open.status}
+      </Lozenge>
+    )}
+  </Inline>
+);
 
 interface DraftsView {
   lotNo: string;
@@ -1486,6 +1720,8 @@ const GetStarted = () => {
         </Text>
       </Stack>
 
+      <ImportRuns view={view} reload={load} />
+
       {result !== null && (
         <SectionMessage
           appearance={result.ok ? 'success' : 'error'}
@@ -1502,6 +1738,393 @@ const GetStarted = () => {
           professional judgement.
         </Text>
       </Box>
+    </Stack>
+  );
+};
+
+
+/* ------------------------------------------- bring your own QC runs */
+
+interface ImportStep {
+  ok: boolean;
+  progress: {
+    id: string | null;
+    running: boolean;
+    done: boolean;
+    created: number;
+    total: number;
+    spaceKey: string | null;
+    message: string;
+  } | null;
+  detail?: string;
+}
+
+interface RemoveStep {
+  ok: boolean;
+  progress: { running: boolean; done: boolean; remaining: number; deleted: number; message: string } | null;
+  detail?: string;
+}
+
+/**
+ * A laboratory's QC results are already in its analyzers and its lab system, and both
+ * export a table. This takes that table.
+ *
+ * The text area is uncontrolled and the pasted text is held in a ref: re-rendering a
+ * 300-line paste on every keystroke is the one thing that would make this unusable.
+ * `seed` changes only when Use the sample replaces the whole text, which remounts it.
+ */
+const ImportRuns = ({
+  view,
+  reload,
+}: {
+  view: SetupView;
+  reload: () => Promise<SetupView | null>;
+}) => {
+  const text = useRef<string>('');
+  const [seed, setSeed] = useState(0);
+  const [preview, setPreview] = useState<ImportPreviewView | null>(null);
+  /** True only while the text area still holds the built-in sample, untouched. */
+  const [fromSample, setFromSample] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [result, setResult] = useState<ActionResult | null>(null);
+  const [progress, setProgress] = useState(view.importing);
+  const [spaceKey, setSpaceKey] = useState<string | null>(
+    view.importing.spaceKey ?? view.seed.spaceKey ?? (view.preferredSpaceExists ? view.preferredSpaceKey : null),
+  );
+  const alive = useRef(true);
+  useEffect(() => () => {
+    alive.current = false;
+  }, []);
+
+  const useSample = async () => {
+    setBusy('sample');
+    setResult(null);
+    try {
+      const sample = await call<{ text: string }>('sampleImport');
+      text.current = sample.text;
+      setFromSample(true);
+      setSeed((n) => n + 1);
+      setPreview(await call<ImportPreviewView>('checkImport', { text: sample.text }));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const check = async () => {
+    setBusy('check');
+    setResult(null);
+    try {
+      setPreview(await call<ImportPreviewView>('checkImport', { text: text.current }));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** Creates the work items a chunk at a time, exactly like Load demo lab. */
+  const create = async (sample: boolean) => {
+    if (spaceKey === null) {
+      setResult({ ok: false, detail: 'Choose a space for the imported QC runs first.' });
+      return;
+    }
+    setBusy('create');
+    setResult(null);
+    try {
+      const started = await call<ImportStep>('startImport', { text: text.current, spaceKey, sample });
+      if (!started.ok || started.progress === null) {
+        setResult({ ok: false, detail: started.detail ?? 'Could not start the import.' });
+        return;
+      }
+      let step = started.progress;
+      setProgress(step);
+      let guard = 0;
+      while (!step.done && guard < 40 && alive.current) {
+        guard += 1;
+        const next = await call<ImportStep>('importNext');
+        if (!next.ok || next.progress === null) {
+          setResult({ ok: false, detail: next.detail ?? 'The import stopped part way.' });
+          break;
+        }
+        step = next.progress;
+        setProgress(step);
+      }
+      if (step.done) {
+        setResult({ ok: true, detail: step.message });
+        setPreview(null);
+        text.current = '';
+        setFromSample(false);
+        setSeed((n) => n + 1);
+      }
+      await reload();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const remove = async (id: string) => {
+    setBusy(`remove-${id}`);
+    setResult(null);
+    try {
+      let guard = 0;
+      let last: RemoveStep['progress'] = null;
+      while (guard < 40 && alive.current) {
+        guard += 1;
+        const step = await call<RemoveStep>('removeImportNext', { id });
+        if (!step.ok || step.progress === null) {
+          setResult({ ok: false, detail: step.detail ?? 'Removing the import stopped part way.' });
+          return;
+        }
+        last = step.progress;
+        if (step.progress.done) break;
+      }
+      if (last !== null) setResult({ ok: true, detail: last.message });
+      await reload();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const running = progress.running && !progress.done;
+  /** An import that was left part way: the page is what drives it, so it stopped. */
+  const unfinished = view.importing.id !== null && !view.importing.done;
+
+  /** Carries on an import that was interrupted, without needing the paste again. */
+  const carryOn = async () => {
+    setBusy('create');
+    setResult(null);
+    try {
+      let step = view.importing;
+      let guard = 0;
+      while (!step.done && guard < 40 && alive.current) {
+        guard += 1;
+        const next = await call<ImportStep>('importNext');
+        if (!next.ok || next.progress === null) {
+          setResult({ ok: false, detail: next.detail ?? 'The import stopped part way.' });
+          break;
+        }
+        step = next.progress;
+        setProgress(step);
+      }
+      if (step.done) setResult({ ok: true, detail: step.message });
+      await reload();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <Stack space="space.150">
+      <Heading size="small">4. Bring your own QC runs</Heading>
+      <Text>
+        Paste a QC export from your analyzer or your laboratory system: one row per QC
+        run, a header row, and the columns in any order. Lot Detective reads these
+        columns and names any others it ignores.
+      </Text>
+      <CodeBlock language="text" text={view.importHeader} />
+      <Text size="small">
+        <Em>lots</Em> holds the materials the run used, each as{' '}
+        <Code>material=lot</Code>, separated by semicolons — for example{' '}
+        <Code>HbA1c reagent=A1-5521; HbA1c control level 2=HC-310</Code>. A material
+        whose name contains “control” or “calibrator” is filed as one.{' '}
+        <Em>analyzer</Em>, <Em>procedure</Em> and <Em>note</Em> may be left empty.
+        Outcome is one of Passed, Failed, Warning or Invalid, in any case. Up to{' '}
+        {view.importMaxRows} QC runs at a time. <Em>Don’t enter patient information.</Em>
+      </Text>
+
+      {unfinished && (
+        <SectionMessage appearance="warning" title="That import is only part done">
+          <Stack space="space.100">
+            <Text>
+              {`${view.importing.created} of ${view.importing.total} QC runs have been created in ${view.importing.spaceKey}. The import runs from this page a few at a time, so it stops if you leave. Carry on from where it stopped; nothing is ever created twice.`}
+            </Text>
+            {running && (
+              <ProgressBar
+                ariaLabel={`Importing: ${progress.created} of ${progress.total} QC runs`}
+                value={progress.total === 0 ? 0 : progress.created / progress.total}
+              />
+            )}
+            <Inline>
+              <Button
+                appearance="primary"
+                isDisabled={busy !== null}
+                onClick={() => void carryOn()}
+              >
+                {busy === 'create'
+                  ? 'Importing'
+                  : `Create the remaining ${view.importing.total - view.importing.created} QC runs`}
+              </Button>
+            </Inline>
+          </Stack>
+        </SectionMessage>
+      )}
+
+      <TextArea
+        key={`paste-${seed}`}
+        defaultValue={text.current}
+        placeholder="Paste the rows here, or press Use the sample."
+        spellCheck={false}
+        onChange={(event) => {
+          text.current = event.target.value;
+          if (fromSample) setFromSample(false);
+        }}
+      />
+
+      <ButtonGroup>
+        <Button isDisabled={busy !== null || running} onClick={() => void useSample()}>
+          {busy === 'sample' ? 'Filling' : 'Use the sample'}
+        </Button>
+        <Button isDisabled={busy !== null || running} onClick={() => void check()}>
+          {busy === 'check' ? 'Checking' : 'Check'}
+        </Button>
+      </ButtonGroup>
+
+      {preview !== null && (
+        <Stack space="space.100">
+          <SectionMessage
+            appearance={preview.ok ? 'success' : preview.rows === 0 ? 'error' : 'warning'}
+            title={preview.ok ? 'Ready to import' : 'Check these rows'}
+          >
+            <Text>{preview.message}</Text>
+          </SectionMessage>
+
+          {preview.problems.length > 0 && (
+            <Stack space="space.050">
+              {preview.problems.slice(0, 12).map((problem) => (
+                <Text key={`${problem.rowNo}-${problem.message}`} size="small">
+                  {problem.rowNo === 0 ? problem.message : `Row ${problem.rowNo}: ${problem.message}`}
+                </Text>
+              ))}
+              {preview.problems.length > 12 && (
+                <Text size="small">{`and ${preview.problems.length - 12} more.`}</Text>
+              )}
+            </Stack>
+          )}
+
+          {preview.ignoredColumns.length > 0 && (
+            <Text size="small">
+              {`Columns read past: ${preview.ignoredColumns.join(', ')}. Nothing in them is stored.`}
+            </Text>
+          )}
+
+          {preview.sample.length > 0 && (
+            <Stack space="space.100">
+              <Text size="small">
+                {preview.rows > preview.sample.length
+                  ? `The first ${preview.sample.length} of ${preview.rows} QC runs, as they will be logged:`
+                  : 'The QC runs, as they will be logged:'}
+              </Text>
+              <DynamicTable
+                head={{
+                  cells: [
+                    { key: 'row', content: 'Row' },
+                    { key: 'date', content: 'Date' },
+                    { key: 'test', content: 'Test' },
+                    { key: 'outcome', content: 'Outcome' },
+                    { key: 'analyzer', content: 'Analyzer' },
+                    { key: 'lots', content: 'Lots used' },
+                  ],
+                }}
+                rows={preview.sample.map((row) => ({
+                  key: `row-${row.rowNo}`,
+                  cells: [
+                    { key: 'row', content: String(row.rowNo) },
+                    { key: 'date', content: readableDate(row.date) },
+                    { key: 'test', content: row.assay },
+                    {
+                      key: 'outcome',
+                      content: (
+                        <Lozenge appearance={OUTCOME_APPEARANCE[row.outcome]}>
+                          {OUTCOME_LABELS[row.outcome]}
+                        </Lozenge>
+                      ),
+                    },
+                    { key: 'analyzer', content: row.analyzer === '' ? '—' : row.analyzer },
+                    { key: 'lots', content: row.lots },
+                  ],
+                }))}
+              />
+              <Text size="small">
+                {`${preview.newLots} lot${preview.newLots === 1 ? '' : 's'} of ${preview.newMaterials} material${
+                  preview.newMaterials === 1 ? '' : 's'
+                } across ${preview.tests.length} test${preview.tests.length === 1 ? '' : 's'}: ${preview.tests.join(', ')}. Anything not already in the lot register is added to it, with Source: Imported.`}
+              </Text>
+            </Stack>
+          )}
+        </Stack>
+      )}
+
+      {preview !== null && preview.rows > 0 && (
+        <Stack space="space.100">
+          <Label labelFor="import-space">Space</Label>
+          <Select
+            id="import-space"
+            appearance="default"
+            isDisabled={busy !== null || running}
+            options={view.spaces.map((space) => ({
+              label: `${space.key} — ${space.name}`,
+              value: space.key,
+            }))}
+            value={
+              spaceKey === null
+                ? null
+                : view.spaces
+                    .filter((space) => space.key === spaceKey)
+                    .map((space) => ({ label: `${space.key} — ${space.name}`, value: space.key }))[0] ?? null
+            }
+            onChange={(option) => setSpaceKey((option as { value?: string } | null)?.value ?? null)}
+          />
+          {running && (
+            <ProgressBar
+              ariaLabel={`Importing: ${progress.created} of ${progress.total} QC runs`}
+              value={progress.total === 0 ? 0 : progress.created / progress.total}
+            />
+          )}
+          <Text size="small">{running ? progress.message : 'Each QC run becomes a work item, created by you, a few at a time. Stay on this tab while it runs.'}</Text>
+          <Inline>
+            <Button
+              appearance="primary"
+              isDisabled={busy !== null || running}
+              onClick={() => void create(fromSample)}
+            >
+              {busy === 'create'
+                ? 'Importing'
+                : `Create ${preview.rows} QC run${preview.rows === 1 ? '' : 's'}`}
+            </Button>
+          </Inline>
+        </Stack>
+      )}
+
+      {view.imports.length > 0 && (
+        <Stack space="space.100">
+          <Heading size="xsmall">Imports</Heading>
+          {view.imports.map((batch) => (
+            <Inline key={batch.id} space="space.100" alignBlock="center">
+              <Text>
+                {`${batch.label} into ${batch.spaceKey}`}
+                {batch.done ? '' : ` — ${batch.created} of ${batch.total} created`}
+              </Text>
+              <Button
+                isDisabled={busy !== null || running}
+                onClick={() => void remove(batch.id)}
+              >
+                {busy === `remove-${batch.id}` ? 'Removing' : 'Remove this import'}
+              </Button>
+            </Inline>
+          ))}
+          <Text size="small">
+            Remove this import deletes that batch’s work items and nothing else. The
+            materials and lots it added stay in the lot register.
+          </Text>
+        </Stack>
+      )}
+
+      {result !== null && (
+        <SectionMessage
+          appearance={result.ok ? 'success' : 'error'}
+          title={result.ok ? 'Done' : 'That did not work'}
+        >
+          <Text>{result.detail}</Text>
+        </SectionMessage>
+      )}
     </Stack>
   );
 };

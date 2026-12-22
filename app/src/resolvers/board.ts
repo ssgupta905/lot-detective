@@ -12,9 +12,25 @@ import { DEMO_SPACE_KEY } from '../core/demo/demoLab';
 import { ensureSchema } from '../db/migrations';
 import { loadControls, totals } from '../db/repository';
 import { listSpaces } from '../jira/client';
-import { RegisterView, SetupView, SuspectsView } from '../view';
-import { registerView, suspectsView } from '../service/present';
-import { LabState, loadState, recompute } from '../service/state';
+import { IMPORT_HEADER, MAX_IMPORT_ROWS } from '../core/importcsv';
+import { sampleImportCsv } from '../core/demo/sampleImport';
+import { ImportBatchView, ImportPreviewView, RegisterView, SetupView, SuspectsView } from '../view';
+import {
+  importNext,
+  importStatus,
+  listImports,
+  previewImport,
+  removeImportNext,
+  startImport,
+} from '../service/imports';
+import { InvestigationRef2, registerView, suspectsView } from '../service/present';
+import {
+  addCrossoverToInvestigation,
+  investigationPreview,
+  liveInvestigations,
+  openInvestigation,
+} from '../service/investigations';
+import { LabState, loadState, recompute, today } from '../service/state';
 import { resetNext, seedNext, seedStatus, simulate, startSeed } from '../service/seeder';
 import {
   addAnalyzer,
@@ -46,6 +62,18 @@ const EMPTY_SUSPECTS: SuspectsView = {
 const message = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
+/** Open investigations, paired with their lots, for whichever surface asks. */
+const investigationRefs = async (): Promise<InvestigationRef2[]> =>
+  (await liveInvestigations()).map((investigation) => ({
+    lotId: investigation.lotId,
+    ref: {
+      issueKey: investigation.issueKey,
+      status: investigation.status,
+      statusCategory: investigation.statusCategory,
+      closed: investigation.closed,
+    },
+  }));
+
 /** The crossover checks a person has already decided, for whichever surface asks. */
 const decidedChecks = async (state: LabState) =>
   (await loadControls())
@@ -73,7 +101,10 @@ resolver.define('getSuspects', async (): Promise<SuspectsView & { problem: strin
       seed.spaceKey !== null && !seed.done && seed.total > 0
         ? { created: seed.created, total: seed.total }
         : null;
-    return { ...suspectsView(state, ODDS_CAVEAT, decided, partial), problem: null };
+    return {
+      ...suspectsView(state, ODDS_CAVEAT, decided, partial, await investigationRefs()),
+      problem: null,
+    };
   } catch (error) {
     console.error('Lot Detective could not load Suspects', error);
     return { ...EMPTY_SUSPECTS, problem: message(error) };
@@ -88,7 +119,15 @@ resolver.define('getRegister', async (): Promise<RegisterView & { problem: strin
       state.catalog.lots,
       state.asOf,
     );
-    return { ...registerView(state, warnings, await decidedChecks(state)), problem: null };
+    return {
+      ...registerView(
+        state,
+        warnings,
+        await decidedChecks(state),
+        await investigationRefs(),
+      ),
+      problem: null,
+    };
   } catch (error) {
     console.error('Lot Detective could not load the lot register', error);
     return {
@@ -153,6 +192,25 @@ resolver.define('getSetup', async (): Promise<SetupView> => {
     console.error('Lot Detective could not list the spaces', error);
   }
 
+  let importing = {
+    id: null as string | null,
+    running: false,
+    done: true,
+    created: 0,
+    total: 0,
+    spaceKey: null as string | null,
+    message: '',
+  };
+  let imports: ImportBatchView[] = [];
+  if (schemaReady) {
+    try {
+      importing = await importStatus();
+      imports = await listImports();
+    } catch (error) {
+      console.error('Lot Detective could not read the imports', error);
+    }
+  }
+
   return {
     schemaReady,
     schemaMessage,
@@ -161,7 +219,50 @@ resolver.define('getSetup', async (): Promise<SetupView> => {
     spaces,
     preferredSpaceKey: DEMO_SPACE_KEY,
     preferredSpaceExists: spaces.some((space) => space.key === DEMO_SPACE_KEY),
+    importing,
+    imports,
+    importHeader: IMPORT_HEADER,
+    importMaxRows: MAX_IMPORT_ROWS,
   };
+});
+
+/* --------------------------------------------- bring your own QC runs */
+
+resolver.define('sampleImport', async (): Promise<{ text: string }> => ({
+  text: sampleImportCsv(today()),
+}));
+
+resolver.define('checkImport', async ({ payload }): Promise<ImportPreviewView> =>
+  previewImport((payload as { text?: string })?.text ?? ''),
+);
+
+resolver.define('startImport', async ({ payload }) => {
+  const input = (payload ?? {}) as { text?: string; spaceKey?: string; sample?: boolean };
+  try {
+    return { ok: true, progress: await startImport(input.text ?? '', input.spaceKey ?? '', input.sample === true) };
+  } catch (error) {
+    console.error('Lot Detective could not start the import', error);
+    return { ok: false, progress: null, detail: message(error) };
+  }
+});
+
+resolver.define('importNext', async () => {
+  try {
+    return { ok: true, progress: await importNext() };
+  } catch (error) {
+    console.error('Lot Detective could not import the next QC runs', error);
+    return { ok: false, progress: null, detail: message(error) };
+  }
+});
+
+resolver.define('removeImportNext', async ({ payload }) => {
+  const id = (payload as { id?: string })?.id ?? '';
+  try {
+    return { ok: true, progress: await removeImportNext(id) };
+  } catch (error) {
+    console.error('Lot Detective could not remove the import', error);
+    return { ok: false, progress: null, detail: message(error) };
+  }
 });
 
 resolver.define('applySchema', async (): Promise<{ ok: boolean; detail: string }> => {
@@ -257,6 +358,35 @@ action('findRunUsingLot', async (payload) => {
     ? { ok: false, detail: `No QC run has used lot ${lotNo} yet.` }
     : { ok: true, key: run.key, assay: run.assay };
 });
+
+action('investigationPreview', async (payload) => {
+  const state = await loadState();
+  const preview = investigationPreview(state, String(payload.lotId ?? ''));
+  return preview === null
+    ? { ok: false, detail: 'That lot is not currently flagged.' }
+    : {
+        ok: true,
+        preview: {
+          summary: `Investigate lot ${preview.lotNo} (${preview.material}): ${preview.failsWith} of ${preview.runsWith} QC runs failed`,
+          spaceKey: preview.spaceKey,
+          runs: preview.runs.length,
+          failedRuns: preview.failedRunKeys.length,
+          cannotSeparate: preview.cannotSeparate.map((other) => other.name),
+          hasCrossover: preview.crossover !== null,
+        },
+      };
+});
+
+action('openInvestigation', (payload) =>
+  openInvestigation({
+    lotId: String(payload.lotId ?? ''),
+    spaceKey: typeof payload.spaceKey === 'string' ? payload.spaceKey : null,
+  }),
+);
+
+action('addCrossoverToInvestigation', (payload) =>
+  addCrossoverToInvestigation(String(payload.lotId ?? '')),
+);
 
 action('lotDrafts', async (payload) => {
   const drafts = await draftsForLot(String(payload.lotId ?? ''));

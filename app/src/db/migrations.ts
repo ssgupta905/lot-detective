@@ -111,6 +111,60 @@ const V008_APP_META = `CREATE TABLE IF NOT EXISTS app_meta (
   updated_at DATETIME NOT NULL
 )`;
 
+/**
+ * One open investigation per lot, enforced by the primary key as well as by the
+ * resolver: two presses, or two people, can never create two work items for the same
+ * lot. Appended rather than folded into v002, because the schema is deployed.
+ */
+const V009_INVESTIGATIONS = `CREATE TABLE IF NOT EXISTS investigations (
+  lot_id VARCHAR(64) NOT NULL PRIMARY KEY,
+  issue_key VARCHAR(50) NOT NULL,
+  issue_id VARCHAR(50) NULL,
+  opened_at DATETIME NOT NULL,
+  demo TINYINT(1) NOT NULL DEFAULT 0,
+  KEY idx_investigations_demo (demo)
+)`;
+
+/**
+ * One row per import a person made: a batch, so Remove this import can take exactly
+ * that batch's work items away and nothing else.
+ */
+const V010_IMPORTS = `CREATE TABLE IF NOT EXISTS imports (
+  id VARCHAR(64) NOT NULL PRIMARY KEY,
+  label VARCHAR(200) NOT NULL,
+  space_key VARCHAR(50) NOT NULL,
+  issue_type_id VARCHAR(50) NOT NULL,
+  priority_id VARCHAR(50) NULL,
+  total INT NOT NULL,
+  sample TINYINT(1) NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL,
+  KEY idx_imports_sample (sample)
+)`;
+
+/**
+ * The rows waiting to become work items. `issue_key` is NULL until the row has been
+ * created, which is what makes an interrupted import resumable and what stops a row
+ * ever being created twice: the loop only ever reads rows that have no key yet.
+ */
+const V011_IMPORT_ROWS = `CREATE TABLE IF NOT EXISTS import_rows (
+  import_id VARCHAR(64) NOT NULL,
+  row_no INT NOT NULL,
+  payload TEXT NOT NULL,
+  issue_key VARCHAR(50) NULL,
+  PRIMARY KEY (import_id, row_no),
+  KEY idx_import_rows_pending (import_id, issue_key)
+)`;
+
+/**
+ * Lots an import introduced, so the register can say Source: Imported. Kept when the
+ * batch's work items are removed, because the lot itself stays in the register.
+ */
+const V012_IMPORTED_LOTS = `CREATE TABLE IF NOT EXISTS imported_lots (
+  lot_id VARCHAR(64) NOT NULL PRIMARY KEY,
+  sample TINYINT(1) NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL
+)`;
+
 /** The one and only migrationRunner invocation in this app. */
 const schema = migrationRunner
   .enqueue('v001_create_reagents', V001_REAGENTS)
@@ -120,7 +174,11 @@ const schema = migrationRunner
   .enqueue('v005_create_runs', V005_RUNS)
   .enqueue('v006_create_run_materials', V006_RUN_MATERIALS)
   .enqueue('v007_create_controls', V007_CONTROLS)
-  .enqueue('v008_create_app_meta', V008_APP_META);
+  .enqueue('v008_create_app_meta', V008_APP_META)
+  .enqueue('v009_create_investigations', V009_INVESTIGATIONS)
+  .enqueue('v010_create_imports', V010_IMPORTS)
+  .enqueue('v011_create_import_rows', V011_IMPORT_ROWS)
+  .enqueue('v012_create_imported_lots', V012_IMPORTED_LOTS);
 
 export interface MigrationReport {
   applied: string[];

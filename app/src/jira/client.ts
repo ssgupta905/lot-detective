@@ -245,6 +245,144 @@ export const neutralPriorityId = async (
   }
 };
 
+export const INVESTIGATION_PROPERTY_KEY = 'lotdetective-investigation';
+
+export interface CreatedIssue {
+  key: string;
+  id: string;
+}
+
+/**
+ * Creates one work item as the person pressing the button, so they are its reporter.
+ * The description is Atlassian Document Format, built in src/core.
+ */
+export const createIssueAsUser = async (input: {
+  projectKey: string;
+  issueTypeId: string;
+  summary: string;
+  description: Record<string, unknown>;
+  priorityId?: string | null;
+}): Promise<CreatedIssue> => {
+  const fields: Record<string, unknown> = {
+    project: { key: input.projectKey },
+    issuetype: { id: input.issueTypeId },
+    summary: input.summary.slice(0, 250),
+    description: input.description,
+  };
+  const post = async (withFields: Record<string, unknown>) =>
+    api.asUser().requestJira(route`/rest/api/3/issue`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ fields: withFields }),
+    });
+  let response = await post(
+    input.priorityId == null ? fields : { ...fields, priority: { id: input.priorityId } },
+  );
+  if (!response.ok && input.priorityId != null) {
+    response = await post(fields);
+  }
+  if (!response.ok) throw await failed(`Creating a work item in ${input.projectKey}`, response);
+  const body = (await response.json()) as { key: string; id: string };
+  return { key: body.key, id: body.id };
+};
+
+/** Marks a work item as Lot Detective's investigation into a lot. */
+export const writeInvestigationProperty = async (
+  issueKey: string,
+  value: { lotId: string; lotNo: string; openedAt: string },
+): Promise<void> => {
+  const response = await api
+    .asUser()
+    .requestJira(
+      route`/rest/api/3/issue/${issueKey}/properties/${INVESTIGATION_PROPERTY_KEY}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(value),
+      },
+    );
+  if (!response.ok) {
+    // The mark is how the app recognises the work item later, but a work item without
+    // it is still a usable investigation: the row in Forge SQL is the real record.
+    console.warn(`Could not mark ${issueKey} as an investigation: ${response.status}`);
+  }
+};
+
+/** The id of the "Relates" link type, or null if this site has none. */
+export const relatesLinkTypeId = async (): Promise<string | null> => {
+  try {
+    const response = await api
+      .asUser()
+      .requestJira(route`/rest/api/3/issueLinkType`, {
+        headers: { Accept: 'application/json' },
+      });
+    if (!response.ok) return null;
+    const body = (await response.json()) as {
+      issueLinkTypes?: { id: string; name: string }[];
+    };
+    const relates = (body.issueLinkTypes ?? []).find((type) =>
+      /^relates$/i.test(type.name),
+    );
+    return relates?.id ?? null;
+  } catch (error) {
+    console.warn('Could not read the link types of this site', error);
+    return null;
+  }
+};
+
+/** Links two work items. Never throws: a missing link must not fail a creation. */
+export const linkIssues = async (
+  linkTypeId: string,
+  inwardKey: string,
+  outwardKey: string,
+): Promise<boolean> => {
+  try {
+    const response = await api.asUser().requestJira(route`/rest/api/3/issueLink`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: { id: linkTypeId },
+        inwardIssue: { key: inwardKey },
+        outwardIssue: { key: outwardKey },
+      }),
+    });
+    return response.ok;
+  } catch (error) {
+    console.warn(`Could not link ${inwardKey} to ${outwardKey}`, error);
+    return false;
+  }
+};
+
+export interface IssueStatus {
+  key: string;
+  status: string;
+  category: string;
+}
+
+/** A work item's live status, or null when it no longer exists. */
+export const readIssueStatus = async (issueKey: string): Promise<IssueStatus | null> => {
+  try {
+    const response = await api
+      .asUser()
+      .requestJira(route`/rest/api/3/issue/${issueKey}?fields=status`, {
+        headers: { Accept: 'application/json' },
+      });
+    if (response.status === 404) return null;
+    if (!response.ok) return null;
+    const body = (await response.json()) as {
+      fields?: { status?: { name?: string; statusCategory?: { key?: string } } };
+    };
+    return {
+      key: issueKey,
+      status: body.fields?.status?.name ?? 'Unknown',
+      category: body.fields?.status?.statusCategory?.key ?? 'undefined',
+    };
+  } catch (error) {
+    console.warn(`Could not read the status of ${issueKey}`, error);
+    return null;
+  }
+};
+
 export const deleteIssue = async (issueKey: string): Promise<void> => {
   const response = await api
     .asApp()

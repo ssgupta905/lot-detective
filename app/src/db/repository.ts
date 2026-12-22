@@ -636,6 +636,326 @@ export const recordControlResult = async (
     .execute();
 };
 
+/* ------------------------------------------------------------ investigations */
+
+export interface StoredInvestigation {
+  lotId: string;
+  issueKey: string;
+  issueId: string | null;
+  openedAt: string;
+  demo: boolean;
+}
+
+export const loadInvestigations = async (): Promise<StoredInvestigation[]> => {
+  await ensureSchema();
+  const result = await sql.executeRaw<{
+    lot_id: string;
+    issue_key: string;
+    issue_id: string | null;
+    opened_at: unknown;
+    demo: unknown;
+  }>('SELECT lot_id, issue_key, issue_id, opened_at, demo FROM investigations');
+  return result.rows.map((row) => ({
+    lotId: row.lot_id,
+    issueKey: row.issue_key,
+    issueId: row.issue_id,
+    openedAt: String(row.opened_at ?? '').slice(0, 10),
+    demo: asBool(row.demo),
+  }));
+};
+
+/**
+ * Claims the one investigation slot for a lot. Returns false when another press, or
+ * another person, got there first; the caller then creates no work item.
+ */
+export const claimInvestigation = async (
+  lotId: string,
+  issueKey: string,
+  issueId: string | null,
+  demo: boolean,
+): Promise<boolean> => {
+  await ensureSchema();
+  try {
+    await sql
+      .prepare(
+        `INSERT INTO investigations (lot_id, issue_key, issue_id, opened_at, demo)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .bindParams(lotId, issueKey, issueId, nowStamp(), demo ? 1 : 0)
+      .execute();
+    return true;
+  } catch (error) {
+    console.warn(`An investigation already exists for lot ${lotId}`, error);
+    return false;
+  }
+};
+
+export const forgetInvestigation = async (lotId: string): Promise<void> => {
+  await ensureSchema();
+  await sql
+    .prepare('DELETE FROM investigations WHERE lot_id = ?')
+    .bindParams(lotId)
+    .execute();
+};
+
+/* ------------------------------------------------------------------ imports */
+
+export interface StoredImport {
+  id: string;
+  label: string;
+  spaceKey: string;
+  issueTypeId: string;
+  priorityId: string | null;
+  total: number;
+  created: number;
+  sample: boolean;
+  createdAt: string;
+}
+
+export interface PendingImportRow {
+  rowNo: number;
+  payload: string;
+}
+
+export const loadImports = async (): Promise<StoredImport[]> => {
+  await ensureSchema();
+  const result = await sql.executeRaw<{
+    id: string;
+    label: string;
+    space_key: string;
+    issue_type_id: string;
+    priority_id: string | null;
+    total: number;
+    sample: unknown;
+    created_at: unknown;
+    created: number;
+  }>(
+    `SELECT i.id, i.label, i.space_key, i.issue_type_id, i.priority_id, i.total,
+            i.sample, i.created_at,
+            (SELECT COUNT(*) FROM import_rows r
+              WHERE r.import_id = i.id AND r.issue_key IS NOT NULL) AS created
+       FROM imports i
+      ORDER BY i.created_at DESC`,
+  );
+  return result.rows.map((row) => ({
+    id: row.id,
+    label: row.label,
+    spaceKey: row.space_key,
+    issueTypeId: row.issue_type_id,
+    priorityId: row.priority_id,
+    total: Number(row.total ?? 0),
+    created: Number(row.created ?? 0),
+    sample: asBool(row.sample),
+    createdAt: String(row.created_at ?? '').slice(0, 10),
+  }));
+};
+
+export const getImport = async (id: string): Promise<StoredImport | null> => {
+  const all = await loadImports();
+  return all.find((batch) => batch.id === id) ?? null;
+};
+
+/** Writes the batch and its rows. The rows carry no key yet, so none has been created. */
+export const createImport = async (
+  batch: Omit<StoredImport, 'created' | 'createdAt'>,
+  rows: readonly PendingImportRow[],
+): Promise<void> => {
+  await ensureSchema();
+  await upsertRows(
+    {
+      table: 'imports',
+      columns: ['id', 'label', 'space_key', 'issue_type_id', 'priority_id', 'total', 'sample', 'created_at'],
+      update: ['label', 'space_key', 'issue_type_id', 'priority_id', 'total', 'sample'],
+    },
+    [
+      [
+        batch.id,
+        batch.label,
+        batch.spaceKey,
+        batch.issueTypeId,
+        batch.priorityId,
+        batch.total,
+        batch.sample ? 1 : 0,
+        nowStamp(),
+      ],
+    ],
+  );
+  await upsertRows(
+    {
+      table: 'import_rows',
+      columns: ['import_id', 'row_no', 'payload', 'issue_key'],
+      update: ['payload'],
+    },
+    rows.map((row) => [batch.id, row.rowNo, row.payload, null]),
+  );
+};
+
+/** The next rows with no work item yet, oldest first. */
+export const pendingImportRows = async (
+  importId: string,
+  limit: number,
+): Promise<PendingImportRow[]> => {
+  await ensureSchema();
+  const result = await sql
+    .prepare<{ row_no: number; payload: string }>(
+      `SELECT row_no, payload FROM import_rows
+        WHERE import_id = ? AND issue_key IS NULL
+        ORDER BY row_no LIMIT ${Math.max(1, Math.floor(limit))}`,
+    )
+    .bindParams(importId)
+    .execute();
+  return result.rows.map((row) => ({ rowNo: Number(row.row_no), payload: row.payload }));
+};
+
+/** Records the work item a row became. From here on the loop skips it. */
+export const markImportRow = async (
+  importId: string,
+  rowNo: number,
+  issueKey: string,
+): Promise<void> => {
+  await ensureSchema();
+  await sql
+    .prepare('UPDATE import_rows SET issue_key = ? WHERE import_id = ? AND row_no = ?')
+    .bindParams(issueKey, importId, rowNo)
+    .execute();
+};
+
+export const importIssueKeys = async (importId: string): Promise<string[]> => {
+  await ensureSchema();
+  const result = await sql
+    .prepare<{ issue_key: string }>(
+      'SELECT issue_key FROM import_rows WHERE import_id = ? AND issue_key IS NOT NULL ORDER BY row_no',
+    )
+    .bindParams(importId)
+    .execute();
+  return result.rows.map((row) => row.issue_key);
+};
+
+/**
+ * Forgets some of an import's QC runs: the rows the app stored about them, and the
+ * import rows that produced them.
+ *
+ * Deliberately separate from `deleteImportBatch`. Removing an import runs a chunk at
+ * a time, and an earlier version deleted the batch on the first chunk: the next call
+ * found no batch, reported the import "already gone" and left the rest of the work
+ * items behind. The batch is the loop's own bookkeeping and only goes when the last
+ * work item has.
+ */
+export const forgetImportedRuns = async (
+  importId: string,
+  keys: readonly string[],
+): Promise<void> => {
+  if (keys.length === 0) return;
+  await ensureSchema();
+  for (const group of chunked(keys, 50)) {
+    if (group.length === 0) continue;
+    const list = group.map(() => '?').join(', ');
+    await sql
+      .prepare(`DELETE FROM run_materials WHERE issue_key IN (${list})`)
+      .bindParams(...group)
+      .execute();
+    await sql
+      .prepare(`DELETE FROM runs WHERE issue_key IN (${list})`)
+      .bindParams(...group)
+      .execute();
+    await sql
+      .prepare(`DELETE FROM import_rows WHERE import_id = ? AND issue_key IN (${list})`)
+      .bindParams(importId, ...group)
+      .execute();
+  }
+};
+
+/**
+ * Removes the batch itself, once its work items are gone. The materials and lots it
+ * introduced stay in the register, which is why `imported_lots` is not touched here.
+ */
+export const deleteImportBatch = async (importId: string): Promise<void> => {
+  await ensureSchema();
+  await sql.prepare('DELETE FROM import_rows WHERE import_id = ?').bindParams(importId).execute();
+  await sql.prepare('DELETE FROM imports WHERE id = ?').bindParams(importId).execute();
+};
+
+/**
+ * QC runs that used a lot the built-in sample introduced, and that nobody logged by
+ * hand. Reset owns the sample the way it owns the demo lab, and this is how it finds
+ * the sample's work items even if its batch has already gone.
+ */
+export const sampleImportedRunKeys = async (limit: number): Promise<string[]> => {
+  await ensureSchema();
+  const result = await sql.executeRaw<{ issue_key: string }>(
+    `SELECT DISTINCT r.issue_key FROM runs r
+       JOIN run_materials m ON m.issue_key = r.issue_key
+      WHERE r.demo = 0
+        AND m.lot_id IN (SELECT lot_id FROM imported_lots WHERE sample = 1)
+      LIMIT ${Math.max(1, Math.floor(limit))}`,
+  );
+  return result.rows.map((row) => row.issue_key);
+};
+
+/**
+ * Takes the built-in sample's own register rows out again.
+ *
+ * Every id is passed in, computed from the sample itself, and every delete is
+ * additionally guarded on nothing still using the row. A material, analyzer or
+ * procedure a person added by hand is never touched, even if it shares a name.
+ */
+export const deleteSampleCatalog = async (ids: {
+  lots: readonly string[];
+  reagents: readonly string[];
+  instruments: readonly string[];
+  protocols: readonly string[];
+}): Promise<void> => {
+  await ensureSchema();
+  const purge = async (table: string, column: string, keys: readonly string[], guard: string) => {
+    for (const group of chunked(keys, 50)) {
+      if (group.length === 0) continue;
+      const list = group.map(() => '?').join(', ');
+      await sql
+        .prepare(`DELETE FROM ${table} WHERE ${column} IN (${list}) AND demo = 0${guard}`)
+        .bindParams(...group)
+        .execute();
+    }
+  };
+  await purge('lots', 'id', ids.lots, '');
+  await sql.executeRaw('DELETE FROM imported_lots WHERE sample = 1');
+  await purge('reagents', 'id', ids.reagents, ' AND id NOT IN (SELECT reagent_id FROM lots)');
+  await purge(
+    'instruments',
+    'id',
+    ids.instruments,
+    ' AND id NOT IN (SELECT instrument_id FROM runs WHERE instrument_id IS NOT NULL)',
+  );
+  await purge(
+    'protocols',
+    'id',
+    ids.protocols,
+    ' AND id NOT IN (SELECT protocol_id FROM runs WHERE protocol_id IS NOT NULL)',
+  );
+};
+
+/** Lots an import introduced, so the register can show Source: Imported. */
+export const loadImportedLotIds = async (): Promise<Set<string>> => {
+  await ensureSchema();
+  const result = await sql.executeRaw<{ lot_id: string }>('SELECT lot_id FROM imported_lots');
+  return new Set(result.rows.map((row) => row.lot_id));
+};
+
+export const markImportedLots = async (
+  lotIds: readonly string[],
+  sample: boolean,
+): Promise<void> => {
+  if (lotIds.length === 0) return;
+  await ensureSchema();
+  await upsertRows(
+    {
+      table: 'imported_lots',
+      columns: ['lot_id', 'sample', 'created_at'],
+      update: ['sample'],
+    },
+    lotIds.map((lotId) => [lotId, sample ? 1 : 0, nowStamp()]),
+  );
+};
+
 /* ---------------------------------------------------------------------- meta */
 
 export const getMeta = async (key: string): Promise<string | null> => {
@@ -667,6 +987,9 @@ export const setMeta = async (key: string, value: string): Promise<void> => {
  */
 export const deleteDemoData = async (): Promise<void> => {
   await ensureSchema();
+  // Investigations on demo lots go with the demo lab. Ones a person opened on their
+  // own lots are theirs, and Reset never touches them.
+  await sql.executeRaw('DELETE FROM investigations WHERE demo = 1');
   await sql.executeRaw(
     'DELETE FROM run_materials WHERE issue_key IN (SELECT issue_key FROM runs WHERE demo = 1)',
   );

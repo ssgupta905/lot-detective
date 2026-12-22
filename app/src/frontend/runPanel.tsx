@@ -25,7 +25,7 @@ import ForgeReconciler, {
   Textfield,
   xcss,
 } from '@forge/react';
-import { invoke } from '@forge/bridge';
+import { invoke, rovo } from '@forge/bridge';
 import {
   NOTE_HELP,
   OUTCOME_APPEARANCE,
@@ -35,6 +35,7 @@ import {
 } from '../core/labrun';
 import { warningsForLots } from '../core/warnings';
 import { readableDate } from '../core/dates';
+import { AGENT_KEY, AGENT_NAME, askAboutRunPrompt } from '../core/ask';
 import type { Lot, Outcome } from '../core/types';
 import type { LotView, PanelView, RunDraft, SaveRunResult } from '../view';
 
@@ -95,6 +96,29 @@ const Warnings = ({ view }: { view: PanelView }) => {
   );
 };
 
+/**
+ * Whether Rovo is on for this site. Undefined until the answer arrives, so the button
+ * stays hidden rather than appearing and vanishing.
+ */
+const useRovoEnabled = (): boolean | undefined => {
+  const [enabled, setEnabled] = useState<boolean | undefined>(undefined);
+  useEffect(() => {
+    let current = true;
+    void (async () => {
+      try {
+        const answer = await rovo.isEnabled();
+        if (current) setEnabled(answer);
+      } catch {
+        if (current) setEnabled(false);
+      }
+    })();
+    return () => {
+      current = false;
+    };
+  }, []);
+  return enabled;
+};
+
 const Summary = ({
   view,
   onEdit,
@@ -106,6 +130,7 @@ const Summary = ({
   onRemove: () => void;
   isRemoving: boolean;
 }) => {
+  const rovoEnabled = useRovoEnabled();
   const lotsUsed = view.draft.lotIds
     .map((lotId) => view.lots.find((lot) => lot.id === lotId))
     .filter((lot): lot is LotView => lot !== undefined);
@@ -148,6 +173,35 @@ const Summary = ({
       {view.draft.notes !== '' && <Text size="small">{view.draft.notes}</Text>}
 
       <ButtonGroup label="This QC run">
+        {/* Offered only where there is something to ask about: a run that failed, or
+            one accepted with a warning. */}
+        {rovoEnabled === true &&
+          (view.draft.outcome === 'FAILED' || view.draft.outcome === 'PARTIAL') && (
+            <Button
+              onClick={() =>
+                // Not awaited: the promise does not settle while the chat is open.
+                void rovo
+                  .open({
+                    type: 'forge',
+                    agentKey: AGENT_KEY,
+                    agentName: AGENT_NAME,
+                    prompt: askAboutRunPrompt({
+                      issueKey: view.issueKey,
+                      assay: view.draft.assay,
+                      outcome: view.draft.outcome,
+                      lotLabels: lotsUsed.map(
+                        (lot) => `${lot.material} lot ${lot.lotNo}`,
+                      ),
+                    }),
+                  })
+                  .catch((error: unknown) => {
+                    console.error('Could not open Rovo chat', error);
+                  })
+              }
+            >
+              Ask Lab Detective about this run
+            </Button>
+          )}
         <Button onClick={onEdit}>Edit this QC run</Button>
         <Button
           appearance="subtle"

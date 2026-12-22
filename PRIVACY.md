@@ -19,6 +19,8 @@ the deployed production version as eligible for Runs on Atlassian.
 | The lot register: materials, lots, analyzers, procedures | Forge SQL | The register the analysis names its suspects from |
 | Crossover checks a person recorded | Forge SQL | The evidence behind a confirmed or cleared lot |
 | Which work items Load demo lab created | Forge SQL | So Reset removes exactly those and nothing else |
+| Investigations a person opened: the lot, and the key of the work item | Forge SQL | So a lot has one open investigation, and Reset can remove those opened on demo lots |
+| Imports: which work items each pasted table created | Forge SQL | So Remove this import deletes exactly those and nothing else |
 
 Forge SQL gives each installation its own database. No data is shared between sites.
 
@@ -34,8 +36,10 @@ Forge SQL gives each installation its own database. No data is shared between si
 Two, and no others:
 
 - `read:jira-work` — read work items, their `labrun` properties, and the list of spaces.
-- `write:jira-work` — save a QC run's property, and create and delete the demo work items
-  when a person presses Load demo lab or Reset.
+- `write:jira-work` — save a QC run's property; create and delete the demo work items when
+  a person presses Load demo lab or Reset; create the QC runs of a table a person imports,
+  and delete them when that person removes the import; and create an investigation work
+  item, its links and the one comment a person asks for.
 
 Most calls are made **as the person using the app**, so Jira's own permissions decide what
 they can see and change. The exceptions are deliberate and narrow: the demo seeder creates
@@ -46,16 +50,23 @@ as the app because Jira draws it without a user request behind it.
 
 The Rovo agent, Lab Detective, is given the results of the app's own deterministic
 statistics and asked to explain them. It is instructed never to calculate a number itself
-and never to state one no action returned. It cannot send anything: it has no action that
-writes, comments or contacts anyone.
+and never to state one no action returned. Five of its six actions only read. The sixth
+opens an investigation work item, and Rovo shows the person a review card to confirm before
+it runs. It has no action that comments, sends or contacts anyone.
 
 Conversations with it are handled by Atlassian Rovo under Atlassian's own terms. Lot
 Detective passes it QC data only.
 
+The five read actions are also declared as MCP tools. They are off by default. If a site
+admin turns them on in Atlassian Administration, an MCP client that admin connects can read
+the same QC results. Nothing is written through them.
+
 ## Removing your data
 
-- **Reset**, on Get started, deletes every work item the demo lab created and everything
-  stored about them.
+- **Reset**, on Get started, deletes every work item the demo lab created, any
+  investigation opened on a demo lot, the sample import, and everything stored about them.
+- **Remove this import**, on Get started, deletes the work items one pasted table created
+  and nothing else.
 - **Remove this QC run**, on the run panel, forgets one run and leaves the work item
   itself untouched.
 - Uninstalling the app removes its Forge SQL database. The `labrun` properties written to

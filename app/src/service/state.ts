@@ -22,6 +22,7 @@ import {
   loadCatalog,
   loadControls,
   loadDemoLotIds,
+  loadImportedLotIds,
   loadLotReasons,
   loadRuns,
   setLotStatus,
@@ -42,6 +43,8 @@ export interface LabState {
    * run happens to use it: a fresh demo lot with no QC runs yet is still demo data.
    */
   demoLotIds: Set<string>;
+  /** Lots an import introduced, so the register can say where they came from. */
+  importedLotIds: Set<string>;
 }
 
 /**
@@ -56,11 +59,12 @@ export const loadState = async (): Promise<LabState> => {
   // Once, before the three parallel reads: every one of them needs the tables to
   // exist, and the first use of the app is often a read, not the Get started button.
   await ensureSchema();
-  const [catalog, runs, reasons, demoLotIds] = await Promise.all([
+  const [catalog, runs, reasons, demoLotIds, importedLotIds] = await Promise.all([
     loadCatalog(),
     loadRuns(),
     loadLotReasons(),
     loadDemoLotIds(),
+    loadImportedLotIds(),
   ]);
   const analyses = analyzeAll(runs, { asOf });
   return {
@@ -72,6 +76,7 @@ export const loadState = async (): Promise<LabState> => {
     usage: lotUsage(analyses),
     reasons,
     demoLotIds,
+    importedLotIds,
   };
 };
 

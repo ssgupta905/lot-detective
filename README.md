@@ -34,6 +34,10 @@ The p-value, the adjusted q-value and the counts sit behind a **How we know** to
 
 **Warns before the next run.** Picking a flagged lot in the run panel shows a warning before anything is saved, and lists the other lots of that material with nothing against them.
 
+**Turns a finding into tracked work.** **Open an investigation** on a suspect lot creates one Jira work item: the evidence as the card states it, a table of the QC runs that used the lot, the crossover check and a checklist, linked to the failed runs. A person presses the button, or confirms it when the agent asks. A lot can have one open investigation.
+
+**Takes a table.** Paste a QC export, one row per QC run, and the app checks it row by row, creates the runs as work items and analyses them like any others. A built-in sample that is not the demo laboratory shows it on data the engine has not seen.
+
 **Drafts, and never sends.** The supplier complaint and the traceability record are plain text with a Copy button. A person decides what to do with them.
 
 ## What it is not
@@ -53,17 +57,17 @@ Each run is stored as a `labrun` entity property on its work item, so nothing ha
 | Surface | What it is for |
 |---|---|
 | **Run panel** on any work item | Log a QC run: test, analyzer, lots from the register, procedure, outcome. Warns about the lots chosen. Collapsed, it shows a lozenge. |
-| **Suspects** | Ranked by evidence. Each card has its working ("How we know"), the work items behind every number, and the actions: plan the crossover check, record it, quarantine, draft the complaint. |
+| **Suspects** | Ranked by evidence. Each card has its working ("How we know"), the work items behind every number, and the actions: ask the agent, plan the crossover check, record it, open an investigation, quarantine, draft the complaint. |
 | **Lot register** | Materials and lots with status, dates and run counts. Add your own. |
-| **Get started** | Storage check, Load demo lab, Simulate runs, Reset. |
-| **Lab Detective** (Rovo agent) | Explains a suspect, plans the check and drafts the documents, from the same numbers the board shows. |
+| **Get started** | Storage check, Load demo lab, Simulate runs, Reset, and Bring your own QC runs (paste a table). |
+| **Lab Detective** (Rovo agent) | Explains a suspect, plans the check, drafts the documents and, when asked and confirmed, opens an investigation, from the same numbers the board shows. It is one click from every card and every failed run, and it can be picked from the **Agents** button on a work item. |
 
 ## How it is built
 
-- **Modules:** `jira:issueContext` (with `dynamicProperties`), `jira:globalPage`, `jira:entityProperty`, `sql`, `scheduledTrigger`, and a `rovo:agent` with five actions.
+- **Modules:** `jira:issueContext` (with `dynamicProperties`), `jira:globalPage`, `jira:entityProperty`, `sql`, `scheduledTrigger`, and a `rovo:agent` with six actions.
 - **Scopes:** `read:jira-work` and `write:jira-work`. Nothing else.
-- **Statistics in code.** Everything in `app/src/core/` is plain TypeScript with no Forge imports, covered by more than 120 Jest tests. Fisher's exact test is checked against published values, and one test asserts every number in the demo laboratory.
-- **The LLM layer is a Rovo agent.** Its five actions return the engine's results. It is told never to calculate a number or to state one that no action returned, and none of its actions writes anything.
+- **Statistics in code.** Everything in `app/src/core/` is plain TypeScript with no Forge imports, covered by more than 170 Jest tests. Fisher's exact test is checked against published values, and one test asserts every number in the demo laboratory.
+- **The LLM layer is a Rovo agent.** Five of its six actions return the engine's results and write nothing. It is told never to calculate a number or to state one that no action returned. The sixth opens an investigation, and Rovo shows the person a review card to confirm before it runs.
 - **Designed for Runs on Atlassian:** no egress, Atlassian-hosted storage. `forge eligibility` reports the production version as eligible.
 
 ```
@@ -73,7 +77,7 @@ app/src/jira/      every call to Jira
 app/src/service/   loading state, presenting it, seeding, and the actions people take
 app/src/resolvers/ the run panel and the global page
 app/src/frontend/  two UI Kit surfaces
-app/src/rovo/      the agent's five actions
+app/src/rovo/      the agent's six actions
 ```
 
 To run the tests: `cd app && npm install && npm test`.

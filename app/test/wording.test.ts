@@ -23,6 +23,7 @@ import { methodsParagraph, supplierReportFacts } from '../src/core/facts';
 import { applyControl, applySplitControl, deriveLotStatus } from '../src/core/lifecycle';
 import { suggestAlternatives, warningsForLots, warningsForRun } from '../src/core/warnings';
 import { analyzeAll } from '../src/core/analyze';
+import { askAboutFactorPrompt, askAboutRunPrompt } from '../src/core/ask';
 import { decidedSentence } from '../src/service/present';
 import { buildDemoLab } from '../src/core/demo/demoLab';
 
@@ -143,6 +144,21 @@ const everySentence = (): string[] => {
         ).reason,
       );
     }
+  }
+  for (const flagged of ['SUSPECT', 'WATCH'] as const) {
+    out.push(
+      askAboutFactorPrompt({ name: 'lot 24-117', assay: 'hs-Troponin I', flagged }),
+    );
+  }
+  for (const outcome of ['FAILED', 'PARTIAL'] as const) {
+    out.push(
+      askAboutRunPrompt({
+        issueKey: 'LAB-363',
+        assay: 'hs-Troponin I',
+        outcome,
+        lotLabels: ['hs-Troponin I reagent lot 24-117'],
+      }),
+    );
   }
   const facts = supplierReportFacts('24-117', lab.catalog, lab.runs, {
     comparisonLotId: '24-089',

@@ -20,10 +20,14 @@ import { ANALYSIS_DEFAULTS } from '../core/analyze';
 import { AssayAnalysis, Catalog, FactorStats, Lot } from '../core/types';
 import { suggestAlternatives } from '../core/warnings';
 import { failuresToSuspect } from '../core/whatif';
-import { LotView, OptionView, RegisterView, SuspectView, SuspectsView } from '../view';
+import { InvestigationRef, LotView, OptionView, RegisterView, SuspectView, SuspectsView } from '../view';
 import { LabState } from './state';
 
-export const lotView = (lot: Lot, state: LabState): LotView => {
+export const lotView = (
+  lot: Lot,
+  state: LabState,
+  investigations: readonly InvestigationRef2[] = [],
+): LotView => {
   const material = state.catalog.reagents.find(
     (candidate) => candidate.id === lot.reagentId,
   );
@@ -43,8 +47,21 @@ export const lotView = (lot: Lot, state: LabState): LotView => {
     statusReason: state.reasons.get(lot.id) ?? null,
     runs: state.usage.get(lot.id)?.runs ?? 0,
     demo: state.demoLotIds.has(lot.id),
+    source: state.demoLotIds.has(lot.id)
+      ? 'Demo data'
+      : state.importedLotIds.has(lot.id)
+        ? 'Imported'
+        : 'Logged',
+    investigation:
+      investigations.find((candidate) => candidate.lotId === lot.id)?.ref ?? null,
   };
 };
+
+/** An investigation paired with the lot it belongs to, as the presenter receives them. */
+export interface InvestigationRef2 {
+  lotId: string;
+  ref: InvestigationRef;
+}
 
 export const analyzerOptions = (catalog: Catalog): OptionView[] =>
   catalog.instruments.map((instrument) => ({
@@ -110,6 +127,7 @@ export const suspectView = (
   stats: FactorStats,
   state: LabState,
   decidedChecks: readonly DecidedCheck[] = [],
+  investigations: readonly InvestigationRef2[] = [],
 ): SuspectView => {
   const analysis =
     state.analyses.find((candidate) => candidate.assay === stats.assay) ??
@@ -172,7 +190,17 @@ export const suspectView = (
             on: decided.decidedOn ?? '',
           },
     failuresToSuspect: toSuspect,
-    lot: lot === undefined ? null : lotView(lot, state),
+    lot: lot === undefined ? null : lotView(lot, state, investigations),
+    investigation:
+      lot === undefined
+        ? null
+        : (investigations.find((candidate) => candidate.lotId === lot.id)?.ref ?? null),
+    // Offer to put the result on the work item only when there is both a recorded
+    // verdict and somewhere to put it.
+    crossoverToShare:
+      lot !== undefined &&
+      decided !== undefined &&
+      investigations.some((candidate) => candidate.lotId === lot.id),
     alternatives:
       lot === undefined
         ? []
@@ -187,9 +215,12 @@ export const suspectsView = (
   oddsCaveat: string,
   decidedChecks: readonly DecidedCheck[] = [],
   partialLoad: { created: number; total: number } | null = null,
+  investigations: readonly InvestigationRef2[] = [],
 ): SuspectsView => ({
   asOf: state.asOf,
-  suspects: state.board.map((stats) => suspectView(stats, state, decidedChecks)),
+  suspects: state.board.map((stats) =>
+    suspectView(stats, state, decidedChecks, investigations),
+  ),
   totalRuns: state.runs.length,
   countedRuns: state.analyses.reduce((sum, analysis) => sum + analysis.totalRuns, 0),
   invalidRuns: state.runs.filter((run) => run.outcome === 'INCONCLUSIVE').length,
@@ -208,6 +239,7 @@ export const registerView = (
   state: LabState,
   warnings: RegisterView['warnings'],
   decidedChecks: readonly DecidedCheck[] = [],
+  investigations: readonly InvestigationRef2[] = [],
 ): RegisterView => ({
   materials: state.catalog.reagents.map((material) => ({
     id: material.id,
@@ -219,7 +251,7 @@ export const registerView = (
     lots: state.catalog.lots
       .filter((lot) => lot.reagentId === material.id)
       .map((lot) => {
-        const view = lotView(lot, state);
+        const view = lotView(lot, state, investigations);
         // A check recorded before the wording changed still reads correctly, because
         // the sentence is built now rather than read back from the row.
         const decided = decidedChecks.find(

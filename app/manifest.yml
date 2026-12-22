@@ -3,6 +3,17 @@ app:
   runtime:
     name: nodejs24.x
     memoryMB: 512
+  # Required for rovo:mcp from 5 January 2027, which falls inside the judging window,
+  # so it goes in now rather than blocking a deploy nobody can make by then.
+  # Limits from the manifest reference: tag 8 characters, description 100, and all the
+  # keywords together 50.
+  rovo:
+    tag: lotdet
+    description: Finds the reagent lot behind failing quality-control runs in a laboratory
+    keywords:
+      - quality-control
+      - reagent-lots
+      - laboratory
 
 modules:
   # The run panel, on every work item. Collapsed, it shows a lozenge, so a warning is
@@ -84,6 +95,25 @@ modules:
         - plan-crossover
         - draft-supplier-report
         - traceability-record
+        - open-investigation
+
+  # The same five read actions, as MCP tools: usable by a custom agent in Rovo Studio
+  # and by any MCP client an admin turns them on for, without Lot Detective's own
+  # agent in the middle.
+  #
+  # open-investigation is deliberately absent. It is the one action that writes, and a
+  # tool list is not a place where a person can be asked to confirm: in Rovo chat the
+  # platform shows its own review card before it runs, and outside Rovo there is
+  # nothing to show it. Reading is safe to hand out; creating is not.
+  rovo:mcp:
+    - key: lot-detective-mcp
+      name: Lot Detective
+      tools:
+        - list-suspects
+        - explain-suspect
+        - plan-crossover
+        - draft-supplier-report
+        - traceability-record
 
   action:
     - key: list-suspects
@@ -158,6 +188,27 @@ modules:
           required: true
           description: "The lot to complain about, for example '24-117', or its lot id."
 
+    - key: open-investigation
+      name: Open an investigation into a lot
+      function: openInvestigationAction
+      actionVerb: CREATE
+      description: |
+        Creates one Jira work item to investigate a suspect lot, holding the evidence,
+        the QC runs behind it and a checklist. Opens nothing if one is already open:
+        it returns that work item instead. The person is asked to confirm first, and
+        is the reporter.
+      inputs:
+        lot:
+          title: Lot
+          type: string
+          required: true
+          description: "The lot to investigate, for example '24-117', or its lot id."
+        spaceKey:
+          title: Space
+          type: string
+          required: false
+          description: "The space to create it in. Omit to use the space most of the lot's QC runs are in."
+
     - key: traceability-record
       name: Write a traceability record
       function: traceabilityRecord
@@ -199,6 +250,8 @@ modules:
       handler: index.supplierReport
     - key: traceabilityRecord
       handler: index.traceabilityRecord
+    - key: openInvestigationAction
+      handler: index.openInvestigationAction
 
 resources:
   - key: run-panel
